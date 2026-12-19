@@ -1,0 +1,20 @@
+// place/redrock: what the desert's sandstone leaves behind: an arch that the wind has cut out of a wall, its beds as soft steps all round it
+#import "core/kit"
+struct RedArch { float span [[clamp(4, 40), comment("metres from foot to foot")]]; float high [[clamp(3, 30)]]; float thick [[clamp(.8f, 8)]]; }; RedArch arch_def = {17, 9.5f, 3.3f};
+void build_arch(Kit *k, RedArch *t) {
+    int A = k.seg(96, 18), B = k.seg(44, 9); u32 q = k.seed; const char *M = "stone/red"; A |= 1;
+    vec3 line(float u, RedArch *t) { float a = PI * (1.16f - 1.32f * u); return vec3(t.span * .5f * cosf(a) * (1 + .10f * sinf(a * 2 + 1)), t.high * sinf(a) * (sinf(a) < 0 ? 1.1f : 1), 1.1f * sinf(a * 1.7f)); }
+    vec3 at(float u, float v, RedArch *t, u32 q) {
+        vec3 c = line(u, t), T = (line(u + .01f, t) - line(u - .01f, t)).norm(), S = vec3(0, 0, 1), N = T.cross(S).norm(); S = N.cross(T).norm(); float a = 2 * PI * v, foot = fabsf(u - .5f) * 2, r = t.thick * (.62f + .75f * foot * foot * foot + .20f * sinf(u * 9 + 2)), cu = cosf(a), si = sinf(a);
+        float e = powf(powf(fabsf(cu), 2.8f) + powf(fabsf(si), 2.8f), -1 / 2.8f); vec3 p = c + N * (cu * e * r * .80f) + S * (si * e * r * 1.15f); vec3 d = (N * cu + S * si).norm();
+        float y = p.y + .25f * noise(p * .35f + vec3(40, 40, 40), q), bed = y / .95f + .35f * noise(p * .5f + vec3(50, 50, 50), q + 3), f = bed - floorf(bed), h = rnd(q, 200 + (u32)(int)(floorf(bed) + 40)), step = (h - .5f) * .95f - .30f * powf(fabsf(2 * f - 1), 5), n = 1.5f * (noise(p * .42f + vec3(20, 20, 20), q + 1) - .5f) + .16f * (noise(p * 1.3f + vec3(20, 20, 20), q + 2) - .5f) + .10f * (noise(p * 4.1f + vec3(20, 20, 20), q + 4) - .5f);
+        vec3 flat = vec3(d.x, d.y * .25f, d.z); return p + flat * (step * (1 - .55f * fabsf(d.y))) + d * n;
+    }
+    u32 first = 0; for (int i : 0..A) for (int j : 0..=B) {
+        float u = (float)i / (A - 1), v = (float)j / B, e = .004f; vec3 p = at(u, v, t, q), pu = at(u + e, v, t, q) - at(u - e, v, t, q), pv = at(u, v + e, t, q) - at(u, v - e, t, q), n = pv.cross(pu).norm(), c = line(u, t); if (n.dot(p - c) < 0) n = n * -1;
+        vec2 uv = fabsf(n.y) > .7f ? vec2(p.x, p.z) : fabsf(n.x) > fabsf(n.z) ? vec2(p.z, p.y) : vec2(p.x, p.y); u32 w = k.vtx(M, Vtx(p, n, vec2(t.span * 1.9f * u, t.thick * 5.2f * v), 0)); (void)uv; if (!i && !j) first = w;
+    }
+    u32 R = (u32)B + 1; for (int i : 0..A - 1) for (int j : 0..B) { u32 a = first + (u32)i * R + (u32)j; k.tri(M, a, a + 1, a + R + 1); k.tri(M, a, a + R + 1, a + R); }
+    k.foot = t.span * .5f;
+}
+int main() { recipe("place/redarch", "an arch of red sandstone", arch_def, build_arch); }

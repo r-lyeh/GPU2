@@ -1,0 +1,68 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "cloud.glsl"
+#include "wind.glsl"
+// plant.comp: what is the same for all of a plant, once a frame and plant (src/flora.c fl__know): does it grow here, on which ledge, the gust, the clouds, the land's shadow. Its vertices (tree_vs.glsl) looked all of that up themselves, twice
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) uniform sampler2D s_hm;
+layout(set = 0, binding = 1) uniform sampler2DArray s_vt;
+layout(set = 0, binding = 2) uniform sampler2DArray s_sky;
+layout(set = 0, binding = 3) uniform sampler2D s_base;
+layout(set = 0, binding = 4) uniform sampler2D s_base2;
+layout(set = 0, binding = 5) uniform sampler3D s_sdf;                          // the near rock itself (src/ground.c)
+layout(std430, set = 0, binding = 6) readonly buffer I { vec4 inst[]; };        // two each (FlInst)
+layout(std430, set = 1, binding = 0) writeonly buffer K { uvec4 know[]; };      // three each (tree_vs.glsl: a_d0 to a_d2)
+layout(set = 2, binding = 0) uniform V {
+#include "veg_block.glsl"
+} v;
+layout(set = 2, binding = 1) uniform P1 { vec4 p[256]; } pl;            // the kinds, two each (src/flora.c fl__kinds)
+layout(set = 2, binding = 2) uniform P2 { vec4 p[256]; } pl2;
+layout(set = 2, binding = 3) uniform P3 { vec4 p[256]; } pl3;
+#include "plant.glsl"
+// how far the rock is from a place, as the near ground has it. It has overhangs, and `ledge` knows but one height for each spot: ferns hung in the air under a bulge
+float rock_at(vec3 p) { vec2 c = p.xz * v.ring_dt.y, b = textureLod(s_base, c, 0.0).rg; return textureLod(s_sdf, vec3(c.x, (p.y - b.x - b.y - v.blades.x) * v.blades.y, c.y), 0.0).r; }
+vec4 kind(int i) { return i < 256 ? pl.p[i] : i < 512 ? pl2.p[i - 256] : pl3.p[i - 512]; }
+float fog_at(vec3 eye, vec3 p, float dens, float k) { float len = length(p - eye), a = k * (p.y - eye.y), f = abs(a) < 1e-3 ? exp(-k * eye.y) : exp(-k * eye.y) * (1.0 - exp(-a)) / a; return 1.0 - exp(-len * dens * f); }      // (= tree_vs.glsl's)
+void main() {
+    uint i = gl_GlobalInvocationID.x; if (i >= uint(v.k.x)) return;
+    vec4 a = inst[i * 2u], b = inst[i * 2u + 1u]; vec2 at = a.xy; vec4 g = lod_at(s_vt, at);
+    float green = smoothstep(0.05, 0.22, (g.g - max(g.r, g.b)) / (g.g + 0.02));
+    bool model = v.k.w > 0.5 && all(greaterThan(at, v.lv[6].xz - 4.0)) && all(lessThan(at, v.lv[7].xz + 4.0));
+    if (b.w > smoothstep(0.03, 0.2, green) || model) { know[i * 3u] = floatBitsToUint(vec4(at.x, -1e6, at.y, 0.0)); return; }
+    int id = int(b.x + 0.001); vec4 pa = kind(id * 2), pb = kind(id * 2 + 1); vec2 p = pa.xy * a.z; float t = v.wd.x, dt = v.ring_dt.x, y = b.z + (mesh_h(at) - b.z > 2.5 /* in a cave: the ledge is on the hill over it */ || b.w < -350.0 && (b.w > -650.0 || (b.w < -750.0 && b.w > -850.0)) ? 0.0 : pb.y > 13.5 && pb.y < 14.5 ? min(ledge(at).x, 0.8) : ledge(at).x), m = mesh_h(at), gust = wind_gust(at, t, v.wind.xy), was = dt > 0.0 && v.wind.z > 0.0 ? wind_gust(at, t - dt, v.wind.xy) : gust;
+    if (b.w < -650.0 && b.w > -750.0) {      // on a slope: it stands out of the rock that is really there, not out of the smooth hill (cushions of moss stood in the air like boards)
+        const float e = 0.45; vec2 G = vec2(mesh_h(at + vec2(e, 0.0)) + ledge(at + vec2(e, 0.0)).x - mesh_h(at - vec2(e, 0.0)) - ledge(at - vec2(e, 0.0)).x, mesh_h(at + vec2(0.0, e)) + ledge(at + vec2(0.0, e)).x - mesh_h(at - vec2(0.0, e)) - ledge(at - vec2(0.0, e)).x) / (2.0 * e); float s_ = length(G);
+        if (s_ > 0.15) { b.y = atan(G.x, -G.y); a.w = min(atan(1.0 / s_), 1.35); } else a.w = 1.4;
+    }
+    bool animal = pb.y > 13.5 && pb.y < 14.5; const bool hangs_ = b.w < -650.0 && b.w > -750.0;
+    if (v.blades.z > 0.5 && (hangs_ || (pb.y > 11.5 && pb.y < 13.5)) && b.w > -750.0 && !(b.w < -150.0 && b.w > -650.0) && distance(at, v.cam.xz) < 0.68 * v.ring_dt.z && abs(ledge(at).x) > 0.02) {
+        float s = rock_at(vec3(at.x, y, at.y)), y0 = y; for (int k = 0; k < 8 && s > 0.10; k++) { y -= max(0.8 * s, 0.05); s = rock_at(vec3(at.x, y, at.y)); }      // (down to what is under it)
+        if (s > 0.12 || y0 - y > 1.6) { know[i * 3u] = floatBitsToUint(vec4(at.x, -1e6, at.y, 0.0)); return; }
+        if (hangs_ || p.y > 0.25) {      // and something behind it or under its leaves, not the open drop
+            float e = hangs_ ? 0.45 : 0.55 * min(p.y, 0.8), n_ = 0.0; for (int k = 0; k < 8; k++) { float a_ = 0.7854 * float(k); if (rock_at(vec3(at.x + e * cos(a_), y - 0.10, at.y + e * sin(a_))) < 0.16) n_ += 1.0; }
+            if (n_ < (hangs_ ? 1.5 : 4.5)) { know[i * 3u] = floatBitsToUint(vec4(at.x, -1e6, at.y, 0.0)); return; }
+        }
+    }
+    if (pb.y > 12.5 && pb.y < 13.5 && b.w > -150.0 && a.w > 0.0 && p.x < 1.0) {      // a small herb on the rounded edge of a rock: its leaves reached out over the drop and hung in the air
+        float e = 0.8 * a.w, lo_ = 1e9; for (int k = 0; k < 4; k++) { vec2 q = at + e * (k < 2 ? vec2(k == 0 ? 1.0 : -1.0, 0.0) : vec2(0.0, k == 2 ? 1.0 : -1.0)); lo_ = min(lo_, mesh_h(q) + ledge(q).x); }
+        if (lo_ < y - max(1.15 * e, 0.25)) { know[i * 3u] = floatBitsToUint(vec4(at.x, -1e6, at.y, 0.0)); return; }
+    }
+    uint more = i >= uint(v.k.y) ? packHalf2x16(vec2(pa.y, float(id)))                                        // a picture: how wide it is, which one
+              : animal ? uint(fract(a.w / 6.2831853) * 65535.0) | uint(floor(-b.w - 1.0 + 0.001)) << 16 | uint(fract(-b.w - 1.0 + 0.001) * 256.0) << 24      // where it is in its stride, how low its head is, how fast it goes
+              : packHalf2x16(pb.y > 14.5 ? vec2(a.w, b.w < -850.0 ? 7.0 : b.w < -650.0 ? 6.0 : b.w < -550.0 ? 5.0 : b.w < -450.0 ? 4.0 : b.w < -350.0 ? 3.0 : b.w < -250.0 ? 2.0 : b.w < -150.0 ? 1.0 : 0.0) : vec2(y - m, 0.0)); if (i < uint(v.k.y) && pb.y < 11.5) { const float e_ = 0.6; vec2 G_ = vec2(mesh_h(at + vec2(e_, 0.0)) - mesh_h(at - vec2(e_, 0.0)), mesh_h(at + vec2(0.0, e_)) - mesh_h(at - vec2(0.0, e_))) / (2.0 * e_); more = (more & 0xffffu) | packSnorm4x8(vec4(0.0, 0.0, clamp(G_ * 0.25, -1.0, 1.0))); }
+              // (what grows: and how steep the ground is, for its roots: tree_lean.glsl)
+                   // what is built: how it leans, whether it turns (the mill's wheel, the sails); what grows: how high it stands over the ground's mesh
+    know[i * 3u] = floatBitsToUint(vec4(at.x, y, at.y, a.z));
+    know[i * 3u + 1u] = uvec4(packSnorm2x16(vec2(cos(b.y), sin(b.y))), packUnorm2x16(vec2(gust, was)), uint(clamp((b.x - float(id)) * 400.0 + 0.5, 0.0, 255.0)) | (uint(pb.y + 0.5) | (b.w >= 0.0 && pb.y < 10.5 ? 128u : 0u)) << 8 | packHalf2x16(vec2(pa.x, 0.0)) << 16, more);
+    // (128: a wild one: some are mirrored, and no two are as wide: vary() in plant.glsl)
+    // the land's shadow at its foot, its middle, its top and round its crown: mostly the same everywhere. Under a high sun fewer places will do
+    float lo = 1.0, hi = 0.0, low = -v.sunv.y / length(v.sunv.xyz); int n = low < 0.03 ? 1 : low < 0.6 ? 15 : 7;
+    for (int k = 0; k < n; k++) {
+        vec3 e = vec3(0.0, k == 0 ? 0.0 : k == 2 ? 1.0 : 0.5, 0.0);
+        if (k > 6) e = vec3((k & 1) == 0 ? 0.6 : -0.6, k > 10 ? 0.8 : 0.3, (k & 2) == 0 ? 0.6 : -0.6);
+        else if (k > 2) e.xz = (k < 5 ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) * ((k & 1) == 0 ? 1.0 : -1.0);
+        float s = land_sun(vec3(at.x, y, at.y) + e * p.yxy, y, g.a); lo = min(lo, s); hi = max(hi, s);
+    }
+    uvec3 fc = uvec3(sqrt(clamp(g.rgb, 0.0, 1.0)) * vec3(31.0, 63.0, 31.0) + 0.5); uint foot_ = fc.x << 11 | fc.y << 5 | fc.z;      // (the ground's colour where it stands: it runs up its foot, tree.frag)
+    know[i * 3u + 2u] = uvec4(packHalf2x16(vec2(pb.x, pa.w)), packHalf2x16(vec2(pa.z, lod_at(s_sky, at).r)), packUnorm4x8(vec4(0.5 * (lo + hi), hi - lo > 0.03 ? (1.0 + 254.0 * clamp(g.a, 0.0, 1.0)) / 255.0 : 0.0, 0.0, 0.0)) | foot_ << 16, packHalf2x16(vec2(cloud_shadow(vec3(at.x, y + 0.5 * p.x, at.y), v.cl, v.cl2), fog_at(v.cam.xyz, vec3(at.x, y + 0.5 * p.x, at.y), v.cam.w, v.wind.w))));
+}

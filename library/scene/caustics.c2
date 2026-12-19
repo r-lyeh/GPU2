@@ -1,0 +1,25 @@
+// scene/caustics: the net of light on the bed under small waves, as a square that repeats and a film that runs in a circle (src/gpu.c, r__rnd; water_px.glsl and taa.frag look at it):
+//   c2 -O3 -Ilibrary library/scene/caustics.c2 assets/caustics.bin
+// The file (little endian): "CAU1", how many frames, how many texels wide; then of each frame its texels, a byte each: how much light falls there (32: as much as without waves, 255: eight times as much).
+// Nothing is drawn: some thirty waves whose lengths fit the square and whose beats fit the film are added up, and the sun's rays, bent where they enter, are followed to the bed and counted where they land.
+#import "core/kit"
+enum { N = 128, F = 72, RAYS = 5, WAVES = 34 };
+struct Wave { float kx, ky, w, a, p; };
+int main(int argc, char **argv) {
+    const char *path = argc > 1 ? argv[1] : "assets/caustics.bin"; FILE *f = fopen(path, "wb"); if (!f) { printf("can't write %s\n", path); return 1; } u32 h[2] = {F, N}; fwrite("CAU1", 1, 4, f); fwrite(h, 4, 2, f);
+    Wave w[WAVES]; float steep = 0; for (int i : 0..WAVES) {
+        float ang = 2 * PI * rnd(key(71, (u32)i), 1), len = 1.4f + 5.2f * powf(rnd(key(71, (u32)i), 2), 1.3f); int n = (int)roundf(len * cosf(ang)), m = (int)roundf(len * sinf(ang)); if (!n && !m) n = 1; float k = sqrtf((float)(n * n + m * m));
+        int beats = (int)roundf(1.2f * sqrtf(k)); if (beats < 1) beats = 1; w[i].kx = 2 * PI * n; w[i].ky = 2 * PI * m; w[i].w = 2 * PI * beats; w[i].a = powf(k, -1.9f) * between(key(71, (u32)i), 3, .6f, 1.2f); w[i].p = 2 * PI * rnd(key(71, (u32)i), 4); steep += powf(w[i].a * k * 2 * PI, 2) * .5f; }
+    const float bend = .046f / sqrtf(steep);                // how far a ray lands from where it would have without waves (a share of the square, root mean square)
+    u8 *all = malloc((size_t)F * N * N); int done = 0;
+    #pragma omp parallel for
+    for (int t : 0..F) {
+        float *sum = malloc(N * N * sizeof(float)); u8 *out = all + (size_t)t * N * N; for (int i : 0..N * N) sum[i] = 0; float T = (float)t / F;
+        for (int y : 0..N * RAYS) for (int x : 0..N * RAYS) { float u = (x + .5f) / (N * RAYS), v = (y + .5f) / (N * RAYS), gx = 0, gy = 0; for (int i : 0..WAVES) { float c = cosf(w[i].kx * u + w[i].ky * v - w[i].w * T + w[i].p) * w[i].a; gx += w[i].kx * c; gy += w[i].ky * c; }
+            float X = (u - bend * gx) * N - .5f, Y = (v - bend * gy) * N - .5f, fx = floorf(X), fy = floorf(Y), a = X - fx, b = Y - fy; int i = (int)fx & (N - 1), j = (int)fy & (N - 1), i1 = (i + 1) & (N - 1), j1 = (j + 1) & (N - 1); sum[j * N + i] += (1 - a) * (1 - b); sum[j * N + i1] += a * (1 - b); sum[j1 * N + i] += (1 - a) * b; sum[j1 * N + i1] += a * b; }
+        float most = 0; for (int i : 0..N * N) { float v = sum[i] / (RAYS * RAYS); if (v > most) most = v; v = v * 32; out[i] = (u8)(v > 255 ? 255 : v + .5f); } free(sum);
+        #pragma omp critical
+        printf("[%d/%d] frames, at most %.1f times the light\n", ++done, (int)F, most);
+    }
+    fwrite(all, N * N, F, f); fclose(f); free(all); return 0;
+}

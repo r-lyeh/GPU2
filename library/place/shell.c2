@@ -1,0 +1,71 @@
+// place/shell: what the places have in common: round walls with doors and windows that one can walk through, floors with a hole for the stair, stairs that wind up a wall, prisms, and quads that find their own front.
+#import "core/kit"
+#import "core/roof"
+
+// four corners in order round it, each with its normal: it turns its front to where the normals look
+[[export]] void skin(Kit *k, const char *m, vec3 a, vec3 b, vec3 c, vec3 d, vec3 na, vec3 nb, vec3 nc, vec3 nd, vec2 ua, vec2 ub, vec2 uc, vec2 ud, float wind = 0) {
+    u32 i = k.vtx(m, Vtx(a, na, ua, wind)); k.vtx(m, Vtx(b, nb, ub, wind)); k.vtx(m, Vtx(c, nc, uc, wind)); k.vtx(m, Vtx(d, nd, ud, wind)); vec3 g = (b - a).cross(c - a) + (c - a).cross(d - a);
+    if (g.dot(na + nb + nc + nd) >= 0) { k.tri(m, i, i + 1, i + 2); k.tri(m, i, i + 2, i + 3); } else { k.tri(m, i + 2, i + 1, i); k.tri(m, i + 3, i + 2, i); }
+}
+[[export]] void face4(Kit *k, const char *m, vec3 a, vec3 b, vec3 c, vec3 d, vec3 toward, float wind = 0) {       // a flat one, its front toward a direction; the pattern in metres
+    vec3 n = ((b - a).cross(c - a) + (c - a).cross(d - a)).norm(); if (n.dot(toward) < 0) n = n * -1; vec3 u = (b - a).norm(), v = n.cross(u); float W(vec3 p, vec3 a, vec3 d) { return (p - a).dot(d); }
+    skin(k, m, a, b, c, d, n, n, n, n, vec2(0, 0), vec2(W(b, a, u), W(b, a, v)), vec2(W(c, a, u), W(c, a, v)), vec2(W(d, a, u), W(d, a, v)), wind);
+}
+[[export]] struct Hole { float a0, a1, y0, y1; };         // a door or a window: from angle to angle (0: +x, a quarter: +z), from height to height
+// a round wall, r0 wide at y = 0 and r1 at H (outside), t thick. room: how dark it is inside (0..1)
+[[export]] void shell(Kit *k, const char *out, const char *in, float r0, float r1, float H, float t, int n, float foot, Hole *g, int ng, float room, float cx = 0, float cz = 0) {
+    float da = 2 * PI / n; bool holed(float a, float y, Hole *g, int ng) { for (int i : 0..ng) if (y > g[i].y0 && y < g[i].y1) for (int s : -1..=1) if (a + s * 2 * PI > g[i].a0 && a + s * 2 * PI < g[i].a1) return true; return false; }
+    float ys[16]; int ny = 0; ys[ny++] = foot; ys[ny++] = H; for (int i : 0..ng) { ys[ny++] = g[i].y0; ys[ny++] = fminf(g[i].y1, H); } for (int i : 0..ny) for (int j = 0; j < ny - 1; j++) if (ys[j] > ys[j + 1]) { float s = ys[j]; ys[j] = ys[j + 1]; ys[j + 1] = s; }
+    vec3 P(float a, float r0, float r1, float H, float y, float off, float cx, float cz) { float r = r0 + (r1 - r0) * y / H - off; return vec3(cx + cosf(a) * r, y, cz + sinf(a) * r); }
+    for (int i : 0..n) { float a0 = i * da, a1 = a0 + da, am = a0 + da / 2; vec3 n0 = vec3(cosf(a0), 0, sinf(a0)), n1 = vec3(cosf(a1), 0, sinf(a1));
+        for (int j = 0; j < ny - 1; j++) { float y0 = ys[j], y1 = ys[j + 1], ym = (y0 + y1) / 2; if (y1 - y0 < .01f || holed(am, ym, g, ng)) continue; float f = -room;
+            skin(k, out, P(a0, r0, r1, H, y0, 0, cx, cz), P(a1, r0, r1, H, y0, 0, cx, cz), P(a1, r0, r1, H, y1, 0, cx, cz), P(a0, r0, r1, H, y1, 0, cx, cz), n0, n1, n1, n0, vec2(a0 * r0, -y0), vec2(a1 * r0, -y0), vec2(a1 * r0, -y1), vec2(a0 * r0, -y1));
+            if (in) skin(k, in, P(a0, r0, r1, H, y0, t, cx, cz), P(a1, r0, r1, H, y0, t, cx, cz), P(a1, r0, r1, H, y1, t, cx, cz), P(a0, r0, r1, H, y1, t, cx, cz), n0 * -1, n1 * -1, n1 * -1, n0 * -1, vec2(a0 * r0, -y0), vec2(a1 * r0, -y0), vec2(a1 * r0, -y1), vec2(a0 * r0, -y1), f);
+            for (int s : 0..2) { float a = s ? a1 : a0, o = s ? da : -da; if (holed(am + o, ym, g, ng)) face4(k, out, P(a, r0, r1, H, y0, 0, cx, cz), P(a, r0, r1, H, y0, t, cx, cz), P(a, r0, r1, H, y1, t, cx, cz), P(a, r0, r1, H, y1, 0, cx, cz), vec3(-sinf(a), 0, cosf(a)) * (s ? 1 : -1)); }
+            for (int s : 0..2) { float y = s ? y1 : y0; if (s ? (y > H - .01f || holed(am, y + .02f, g, ng)) : holed(am, y - .02f, g, ng)) face4(k, out, P(a0, r0, r1, H, y, 0, cx, cz), P(a1, r0, r1, H, y, 0, cx, cz), P(a1, r0, r1, H, y, t, cx, cz), P(a0, r0, r1, H, y, t, cx, cz), vec3(0, s ? 1 : -1, 0)); } } }
+}
+// a round floor, its top at y; none of it from angle a0 to a1 outside the radius ri (the stair comes up there)
+[[export]] void deck(Kit *k, const char *m, float r, float y, float th, int n, float a0, float a1, float ri, float room, float cx = 0, float cz = 0) {
+    float da = 2 * PI / n; vec3 P(float a, float r, float y, float cx, float cz) { return vec3(cx + cosf(a) * r, y, cz + sinf(a) * r); }
+    for (int i : 0..n) { float a = i * da, b = a + da, am = a + da / 2, R = r; bool cut = false; for (int s : -1..=1) if (am + s * 2 * PI > a0 && am + s * 2 * PI < a1) cut = true; if (cut) R = ri;
+        for (int s : 0..2) { float Y = s ? y : y - th; vec3 q[3] = {vec3(cx, Y, cz), P(a, R, Y, cx, cz), P(b, R, Y, cx, cz)}, up = vec3(0, s ? 1 : -1, 0); u32 v = k.vtx(m, Vtx(q[0], up, vec2(q[0].x, q[0].z), -room)); k.vtx(m, Vtx(q[1], up, vec2(q[1].x, q[1].z), -room)); k.vtx(m, Vtx(q[2], up, vec2(q[2].x, q[2].z), -room)); if (s) k.tri(m, v, v + 2, v + 1); else k.tri(m, v, v + 1, v + 2); }
+        if (cut) face4(k, m, P(a, R, y - th, cx, cz), P(b, R, y - th, cx, cz), P(b, R, y, cx, cz), P(a, R, y, cx, cz), P(am, 1, 0, 0, 0), -room); }
+}
+// steps along a round wall, from angle a up to a + turn
+[[export]] void winding(Kit *k, const char *m, float r, float wide, float a, float turn, float y0, float y1, float room, float cx = 0, float cz = 0) {
+    int n = (int)((y1 - y0) / .29f + .5f); for (int i : 0..n) { float g = a + turn * ((float)i + .5f) / n; int from = (int)k.mesh.count(), at[48]; for (int j : 0..from) at[j] = (int)k.mesh[j].v.count(); k.box(m, cx + cosf(g) * (r - wide / 2), cz + sinf(g) * (r - wide / 2), wide, fabsf(turn) * r / n + .06f, .13f, y0 + (y1 - y0) * (i + 1) / n - .13f, -g);
+        for (int j = 0; j < (int)k.mesh.count(); j++) for (int v = j < from ? at[j] : 0; v < (int)k.mesh[j].v.count(); v++) k.mesh[j].v[v].wind = -room; }
+}
+// everything that was made since `mark` and lies in a box is in a room
+[[export]] void dark(Kit *k, vec3 lo, vec3 hi, float room) { for (Mesh *m : k.mesh) if (strcmp(m.mat, "slate") && strcmp(m.mat, "roof") && strcmp(m.mat, "thatch")) for (Vtx *v : m.v) if (v.p.x > lo.x && v.p.y > lo.y && v.p.z > lo.z && v.p.x < hi.x && v.p.y < hi.y && v.p.z < hi.z) v.wind = -room; }
+// a pillar with n sides, its top at y1 leaning a little
+[[export]] void prism(Kit *k, const char *side, const char *top, float x, float z, float r, float y0, float y1, int n, float turn, vec2 lean) {
+    vec3 p[2][12]; for (int i : 0..n) { float a = turn + 2 * PI * i / n; p[0][i] = vec3(x + cosf(a) * r, y0, z + sinf(a) * r); p[1][i] = vec3(x + cosf(a) * r, y1 + cosf(a) * r * lean.x + sinf(a) * r * lean.y, z + sinf(a) * r); }
+    for (int i : 0..n) { int j = (i + 1) % n; float a = turn + 2 * PI * ((float)i + .5f) / n; face4(k, side, p[0][i], p[0][j], p[1][j], p[1][i], vec3(cosf(a), 0, sinf(a))); }
+    vec3 u = vec3(-lean.x, 1, -lean.y).norm(); u32 v = k.vtx(top, Vtx(vec3(x, y1 + .02f, z), u, vec2(x, z), 0)); for (int i : 0..n) k.vtx(top, Vtx(p[1][i], u, vec2(p[1][i].x, p[1][i].z), 0)); for (int i : 0..n) k.tri(top, v, v + 1 + (u32)((i + 1) % n), v + 1 + (u32)i);
+}
+[[export]] void log_(Kit *k, const char *m, vec3 a, vec3 b, float r, int sides = 6) { Ring g[2] = {Ring(a, r, 0), Ring(b, r * .94f, 0)}; k.tube(m, g, 2, sides, true); }
+// a straight wall from a to b (its outside to the right of the way), H high, t thick, with doors and windows: at u metres along, w wide, from y0 to y1; pointed: the top is a pointed arch
+[[export]] struct Win { float u, w, y0, y1; bool pointed; };
+[[export]] void wall(Kit *k, const char *out, const char *in, vec3 a, vec3 b, float H, float t, Win *g, int ng, float room, float foot = -1.0f, float gable = 0) {
+    float L = (b - a).len(); vec3 d = (b - a) * (1 / L), o = d.cross(vec3(0, 1, 0)), up = vec3(0, 1, 0); float cut[128]; int nc = 0; cut[nc++] = 0; cut[nc++] = L; if (gable > 0) for (int i : 1..8) cut[nc++] = L * i / 8;
+    for (int i : 0..ng) { int m = g[i].pointed ? k.seg(12, 4) : 1; for (int j : 0..=m) if (nc < 127) cut[nc++] = g[i].u - g[i].w / 2 + g[i].w * j / m; } for (int i : 0..nc) for (int j = 0; j < nc - 1; j++) if (cut[j] > cut[j + 1]) { float s = cut[j]; cut[j] = cut[j + 1]; cut[j + 1] = s; }
+    float high(float u, float L, float H, float gable) { return gable > 0 ? H + gable * (1 - fabsf(2 * u / L - 1)) : H; } float apex(Win *w, float u) { if (!w.pointed) return w.y1; float x = fabsf(u - w.u) / (w.w / 2), h = w.w * .85f; if (h > w.y1 - w.y0) h = w.y1 - w.y0; return w.y1 - h * (1 - sqrtf(fmaxf(1 - powf(x, 1.7f), 0))); }
+    for (int i = 0; i < nc - 1; i++) { float u0 = cut[i], u1 = cut[i + 1], um = (u0 + u1) / 2; if (u1 - u0 < .005f) continue; Win *w = NULL; for (int j : 0..ng) if (fabsf(um - g[j].u) < g[j].w / 2) w = &g[j]; vec3 p0 = a + d * u0, p1 = a + d * u1, z = o * t; float h0 = high(u0, L, H, gable), h1 = high(u1, L, H, gable);
+        void part(Kit *k, const char *out, const char *in, vec3 p0, vec3 p1, vec3 z, vec3 o, float u0, float u1, float a0, float a1, float b0, float b1, float room, float t) { if (b0 - a0 < .005f && b1 - a1 < .005f) return; for (int s : 0..2) { vec3 q = s ? z * -1 : vec3(0, 0, 0), n = s ? o * -1 : o; const char *m = s ? in : out; if (!m) continue; skin(k, m, p0 + q + vec3(0, a0, 0), p1 + q + vec3(0, a1, 0), p1 + q + vec3(0, b1, 0), p0 + q + vec3(0, b0, 0), n, n, n, n, vec2(u0, -a0), vec2(u1, -a1), vec2(u1, -b1), vec2(u0, -b0), s ? -room : 0); } }
+        Win *in_[8]; int n = 0; for (int j : 0..ng) if (fabsf(um - g[j].u) < g[j].w / 2 && n < 8) { int e = n++; while (e > 0 && in_[e - 1].y0 > g[j].y0) { in_[e] = in_[e - 1]; e--; } in_[e] = &g[j]; } (void)w; float y0 = foot, y1 = foot;
+        for (int e : 0..n) { Win *v = in_[e]; float t0 = apex(v, u0), t1 = apex(v, u1); part(k, out, in, p0, p1, z, o, u0, u1, y0, y1, v.y0, v.y0, room, t); y0 = t0; y1 = t1;
+            face4(k, "castle/pale", p0 + up * v.y0, p1 + up * v.y0, p1 + up * v.y0 - z, p0 + up * v.y0 - z, up); face4(k, "castle/pale", p0 + up * t0, p1 + up * t1, p1 + up * t1 - z, p0 + up * t0 - z, up * -1);
+            for (int s : 0..2) { float u = s ? u1 : u0, c = s ? t1 : t0; if (fabsf(fabsf(u - v.u) - v.w / 2) < .003f) { vec3 p = s ? p1 : p0; face4(k, "castle/pale", p + up * v.y0, p + up * v.y0 - z, p + up * c - z, p + up * c, d * (s ? -1 : 1)); } } }
+        part(k, out, in, p0, p1, z, o, u0, u1, y0, y1, h0, h1, room, t);
+        if (gable <= 0) face4(k, out, p0 + up * h0, p1 + up * h1, p1 + up * h1 - z, p0 + up * h0 - z, up); }
+    for (int s : 0..2) { vec3 p = s ? b : a, z = o * t; face4(k, out, p + up * foot, p + up * foot - z, p + up * H - z, p + up * H, d * (s ? 1 : -1)); }
+}
+// what fills a pointed window: `m` seen from one side, `back` from the other
+[[export]] void glaze(Kit *k, const char *m, const char *back, vec3 a, vec3 b, Win *w, float in, float room) {
+    float L = (b - a).len(); vec3 d = (b - a) * (1 / L), o = d.cross(vec3(0, 1, 0)); int n = w.pointed ? k.seg(12, 4) : 1; float apex(Win *w, float u) { if (!w.pointed) return w.y1; float x = fabsf(u) / (w.w / 2), h = w.w * .85f; if (h > w.y1 - w.y0) h = w.y1 - w.y0; return w.y1 - h * (1 - sqrtf(fmaxf(1 - powf(x, 1.7f), 0))); }
+    for (int i : 0..n) { float u0 = -w.w / 2 + w.w * i / n, u1 = -w.w / 2 + w.w * (i + 1) / n; vec3 p0 = a + d * (w.u + u0) - o * in, p1 = a + d * (w.u + u1) - o * in; vec3 y(vec3 p, float h) { return p + vec3(0, h, 0); }  for (int s : 0..2) if (s ? back : m) { vec3 n_ = s ? o : o * -1; if (s) { p0 = p0 + o * .04f; p1 = p1 + o * .04f; } skin(k, s ? back : m, y(p0, w.y0), y(p1, w.y0), y(p1, apex(w, u1)), y(p0, apex(w, u0)), n_, n_, n_, n_, vec2(u0, -w.y0), vec2(u1, -w.y0), vec2(u1, -apex(w, u1)), vec2(u0, -apex(w, u0)), s ? 0 : -room); } }
+}
+[[export]] void gable_roof(Kit *k, const char *m, float x0, float x1, float z0, float z1, float y, float h, float over, float room) {      // the ridge along x. room: how dark it is under it (below 0 in a vertex: over 0 it is the wind's share, and a church's ceiling went through its slates with every gust)
+    room = -fabsf(room); float zm = (z0 + z1) / 2, w = (z1 - z0) / 2; for (int s : 0..2) { float g = s ? 1 : -1, z = zm + g * (w + over), lo = y - over * h / w; vec3 a = vec3(x0, lo, z), b = vec3(x1, lo, z), c = vec3(x1, y + h, zm), d = vec3(x0, y + h, zm), t = vec3(0, .16f, 0), dn = vec3(0, -.10f, 0); if (s) slope(k, m, a + t, b + t, c + t, d + t, 0, k.seed + 3); else slope(k, m, b + t, a + t, d + t, c + t, 0, k.seed + 4); if (s) ridge(k, m, d + t, c + t, 0, k.seed + 5); face4(k, "wood/dark", a + dn, b + dn, c + dn, d + dn, vec3(0, -w, -g * h), room); face4(k, "wood/dark", a + dn, b + dn, b + t, a + t, vec3(0, 0, g)); for (int e : 0..2) face4(k, "wood/dark", e ? b : a, e ? c : d, (e ? c : d) + t, (e ? b : a) + t, vec3(e ? 1 : -1, 0, 0)); }
+}

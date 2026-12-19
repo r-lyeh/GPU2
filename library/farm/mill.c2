@@ -1,0 +1,40 @@
+// farm/mill: a water mill on a brook: stone below, timber above, its axle through the wall that stands by the water (toward +z). The wheel is a thing of its own (farm/wheel), because it turns (tree.vert).
+#import "core/kit"
+#import "core/roof"
+#import "farm/dress"
+// (castle/fort's gable roof, which that module keeps to itself) the ridge along x
+void mill_roof(Kit *k, const char *roof, const char *wall, float L, float W, float y, float h, float over) {
+    float z = W / 2 + over, x = L / 2 + over, lo = y - over * h / (W / 2); slope(k, roof, vec3(-x, lo, z), vec3(x, lo, z), vec3(x, y + h, 0), vec3(-x, y + h, 0), 0, k.seed + 21); slope(k, roof, vec3(x, lo, -z), vec3(-x, lo, -z), vec3(-x, y + h, 0), vec3(x, y + h, 0), 0, k.seed + 22); ridge(k, roof, vec3(-x, y + h, 0), vec3(x, y + h, 0), 0, k.seed + 23); vec3 d = vec3(0, -.14f, 0);
+    k.quad("wood/dark", vec3(x, lo, z) + d, vec3(-x, lo, z) + d, vec3(-x, y + h, 0) + d, vec3(x, y + h, 0) + d); k.quad("wood/dark", vec3(-x, lo, -z) + d, vec3(x, lo, -z) + d, vec3(x, y + h, 0) + d, vec3(-x, y + h, 0) + d);
+    k.quad("wood/dark", vec3(-x, lo, z) + d, vec3(x, lo, z) + d, vec3(x, lo, z), vec3(-x, lo, z)); k.quad("wood/dark", vec3(x, lo, -z) + d, vec3(-x, lo, -z) + d, vec3(-x, lo, -z), vec3(x, lo, -z));
+    for (int s : 0..2) { float g = s ? 1 : -1, X = g * L / 2; vec3 a = vec3(X, y, g * W / 2), b = vec3(X, y, -g * W / 2), c = vec3(X, y + h, 0), n = vec3(g, 0, 0); u32 v = k.vtx(wall, Vtx(a, n, vec2(0, -y), 0)); k.vtx(wall, Vtx(b, n, vec2(W, -y), 0)); k.vtx(wall, Vtx(c, n, vec2(W / 2, -y - h), 0)); k.tri(wall, v, v + 1, v + 2);
+        for (int e : 0..2) { float f = e ? 1 : -1; vec3 p = vec3(g * x, lo, f * z), t = vec3(g * x, y + h, 0); if ((e == 1) == (s == 1)) k.quad("wood/dark", p + d, t + d, t, p); else k.quad("wood/dark", t + d, p + d, p, t); } }
+}
+struct Mill { float length [[clamp(5, 12)]]; float width [[clamp(4, 9)]]; }; Mill mill_def = {7.6f, 5.8f};
+void build_mill(Kit *k, Mill *t) {
+    float L = t.length, W = t.width, y = 3.3f, h = 2.5f, J = .28f; u32 q = k.seed;
+    k.box("house/stone", 0, 0, L, W, y + 2.6f, -2.6f); for (int c : 0..4) k.box("castle/pale", (c & 1 ? 1 : -1) * (L / 2 - .2f), (c & 2 ? 1 : -1) * (W / 2 - .2f), .52f, .52f, y + 2.6f, -2.6f, 0, .05f);      // corner stones
+    k.box("wood/door", -L * .22f, -W / 2 - .03f, 1.15f, .10f, 2.1f, .05f); k.box("castle/pale", -L * .22f, -W / 2 - .02f, 1.6f, .14f, .25f, 2.15f); k.box("house/step", -L * .22f, -W / 2 - .5f, 1.6f, .9f, .8f, -.75f);
+    for (int s : 0..2) for (int i : 0..2) { float x = L * (i ? .30f : .06f) * (s ? -1 : 1), z = (s ? 1 : -1) * (W / 2 + .02f); if (s && i == 0) continue; panebox(k, x, z, .7f, .8f, 1.2f, s ? 0 : PI, key(q, 700 + (u32)(s * 2 + i))); k.box("wood/dark", x, z, .9f, .10f, .10f, 1.1f); k.box("wood/dark", x, z, .9f, .10f, .10f, 2.0f); }
+    float l = L + J * 2, w = W + J * 2; k.box("house/lime", 0, 0, l, w, h, y);
+    for (int s : 0..4) { float a = PI / 2 * s, e = s & 1 ? w : l, d = s & 1 ? l : w; vec3 x = vec3(cosf(a), 0, -sinf(a)), z = vec3(sinf(a), 0, cosf(a)) * (d / 2 + .02f); int n = (int)(e / 1.3f);
+        for (int i : 0..=n) { vec3 p = x * (e * ((float)i / n - .5f) * .975f) + z; k.box("wood/dark", p.x, p.z, .19f, .10f, h, y, a); } for (float r : (float[]){0, 1.1f, h - .2f}) k.box("wood/dark", z.x, z.z, e + .05f, .11f, .19f, y + r, a);
+        if (!(s & 1)) for (int i : 0..2) { vec3 p = x * (e * (i ? .27f : -.27f)) + z * 1.01f; panebox(k, p.x, p.z, .62f, .72f, y + 1.28f, a, key(q, 710 + (u32)(s * 2 + i))); } }
+    mill_roof(k, "thatch", "house/lime", l, w, y + h, w * .62f, .42f); k.box("house/stone", -L * .30f, 0, .85f, .85f, w * .62f + .9f, y + h - .3f);
+    k.box("wood/dark", L * .34f, -W / 2 - .85f, .14f, 1.5f, .16f, y + h + .9f); k.box("wood/pale", L * .34f, -W / 2 - 1.4f, .05f, .05f, 2.2f, y + h - 1.2f);      // the hoist for the sacks
+    for (int i : 0..4) k.box("cloth/sack", L * .34f + .5f * (i & 1) - .2f, -W / 2 - .6f - .45f * (i >> 1), .5f, .38f, .62f, 0, .4f * i, .10f);
+    // the wheel's outer bearing: a pier in the water, and a gallery along the wall
+    k.box("house/stone", 0, W / 2 + 2.15f, .8f, .6f, 4.1f, -2.6f, 0, .06f); k.box("wood/dark", 0, W / 2 + 2.15f, .5f, .4f, .30f, 1.5f); k.foot = L / 2;
+}
+// the wheel, its axle along z through the origin: two rims, eight arms each, boards that the water pushes
+struct Wheel { float radius [[clamp(1, 4)]]; float wide [[clamp(.4f, 2)]]; int boards [[clamp(8, 40)]]; }; Wheel wheel_def = {1.95f, 1.05f, 20};
+void build_wheel(Kit *k, Wheel *t) {
+    float R = t.radius, W = t.wide; int n = t.boards; const char *m = "wood/wet"; Ring ax[2] = {Ring(vec3(0, 0, -W / 2 - .9f), .16f, 0), Ring(vec3(0, 0, W / 2 + .75f), .16f, 0)}; k.tube(m, ax, 2, 8, true);
+    for (int s : 0..2) { float z = (s ? 1 : -1) * W / 2; for (int i : 0..n) { float a = 2 * PI * i / n, b = 2 * PI * (i + 1) / n; vec3 p(float a, float r, float z) { return vec3(cosf(a) * r, sinf(a) * r, z); } float r0 = R - .30f, r1 = R - .02f;
+            for (int f : 0..2) { float Z = z + (f ? .05f : -.05f); if (f) k.quad(m, p(a, r0, Z), p(a, r1, Z), p(b, r1, Z), p(b, r0, Z)); else k.quad(m, p(b, r0, Z), p(b, r1, Z), p(a, r1, Z), p(a, r0, Z)); }
+            k.quad(m, p(a, r1, z + .05f), p(a, r1, z - .05f), p(b, r1, z - .05f), p(b, r1, z + .05f)); k.quad(m, p(a, r0, z - .05f), p(a, r0, z + .05f), p(b, r0, z + .05f), p(b, r0, z - .05f)); }
+        for (int i : 0..8) { float a = 2 * PI * i / 8; Ring arm[2] = {Ring(vec3(cosf(a) * .1f, sinf(a) * .1f, z), .075f, 0), Ring(vec3(cosf(a) * (R - .15f), sinf(a) * (R - .15f), z), .060f, 0)}; k.tube(m, arm, 2, 5); } }
+    for (int i : 0..n) { float a = 2 * PI * ((float)i + .5f) / n, c = cosf(a), s = sinf(a); vec3 A = vec3(c * (R - .32f), s * (R - .32f), -W / 2), B = vec3(c * (R + .14f), s * (R + .14f), -W / 2), d = vec3(0, 0, W), o = vec3(-s, c, 0) * .025f; k.quad(m, A + o, A + d + o, B + d + o, B + o); k.quad(m, B - o, B + d - o, A + d - o, A - o); k.quad(m, B + o, B + d + o, B + d - o, B - o); }
+    k.foot = R;
+}
+int main() { recipe("farm/mill", "a water mill, its wheel's side toward +z", mill_def, build_mill); recipe("farm/wheel", "the wheel of a water mill, its axle along z", wheel_def, build_wheel); }

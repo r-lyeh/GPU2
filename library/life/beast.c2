@@ -1,0 +1,103 @@
+// life/beast: sheep, cows and horses, facing +x. Drawn to a roe deer's measure (life/deer: hip, shoulder and neck in the same places), so that the same walk and the same bent neck serve them (deer() in shaders/tree.vert);
+// src/ways.c gives each its real size. What belongs to a leg carries wind .5, the rest .05: a cow's belly hangs where a deer has only legs.
+// The body is one skin: a list of tapered lumps (barrel, haunch, shoulder, neck, jaw) that melt into each other as a field of distances, and a net laid over it. Below the knee, where a leg is thinner than the net, tubes go on.
+#import "core/kit"
+struct Beast { string kind [[comment("sheep, cow or horse")]]; string coat; string face; bool horns; }; Beast beast_def = {"sheep", "fur/wool", "fur/black", false};
+struct Lump { vec3 a, b; float ra, rb, wide; };      // from a to b, how thick at each end (m), and how wide against that
+struct Skin { Lump l[40]; int n; float soft, wool; u32 seed; };
+void Skin_add(Skin *s, vec3 a, vec3 b, float ra, float rb, float wide) { if (s.n < 40) s.l[s.n++] = Lump(a, b, ra, rb, wide); }
+void Skin_pair(Skin *s, vec3 a, vec3 b, float ra, float rb, float wide) { s.add(a, b, ra, rb, wide); s.add(vec3(a.x, a.y, -a.z), vec3(b.x, b.y, -b.z), ra, rb, wide); }
+float Skin_at(Skin *s, vec3 p) {
+    float d = 1;
+    for (int i : 0..s.n) {
+        Lump *l = &s.l[i]; float w = 1 / l.wide, zm = l.a.z; vec3 q = p - l.a, e = l.b - l.a; q.z *= w; e.z *= w; float t = q.dot(e) / (e.dot(e) + 1e-6f); t = t < 0 ? 0 : t > 1 ? 1 : t;
+        float r = l.ra + (l.rb - l.ra) * t, v = ((q - e * t).len() - r) * (l.wide < 1 ? .5f + .5f * l.wide : 1), k = s.soft * fminf(1, r / .07f), h = fmaxf(k - fabsf(d - v), 0) / k; d = fminf(d, v) - h * h * k * .25f;
+    }
+    if (s.wool > 0 && d < .1f) { float c = noise(p * 19, s.seed), f = noise(p * 41 + vec3(9, 2, 5), s.seed); d -= s.wool * (c * c * 1.5f + .35f * f); }      // locks
+    return d;
+}
+// the net: a point in every cell that the skin passes through, joined across every edge that it cuts
+void Skin_lay(Skin *s, Kit *k, const char *mat, float c, vec3 lo, vec3 hi, void *who, vec3 (*dye)(void *, vec3, vec3)) {
+    int nx = (int)((hi.x - lo.x) / c) + 2, ny = (int)((hi.y - lo.y) / c) + 2, nz = (int)((hi.z - lo.z) / c) + 2, n = nx * ny * nz; float *f = malloc((size_t)n * 4); int *id = malloc((size_t)n * 4);
+    #define AT(i, j, l) (((l) * ny + (j)) * nx + (i))
+    for (int l : 0..nz) for (int j : 0..ny) for (int i : 0..nx) f[AT(i, j, l)] = s.at(lo + vec3((float)i, (float)j, (float)l) * c);
+    for (int l : 0..nz - 1) for (int j : 0..ny - 1) for (int i : 0..nx - 1) {
+        id[AT(i, j, l)] = -1; float v[8]; int in = 0; for (int q : 0..8) { v[q] = f[AT(i + (q & 1), j + (q >> 1 & 1), l + (q >> 2))]; if (v[q] < 0) in++; } if (!in || in == 8) continue;
+        vec3 m = vec3(0, 0, 0); int cuts = 0;
+        for (int q : 0..8) for (int a : 0..3) { int o = q | 1 << a; if (o == q || (v[q] < 0) == (v[o] < 0)) continue; float t = v[q] / (v[q] - v[o]); m = m + vec3((float)(q & 1) + (a == 0 ? t : 0), (float)(q >> 1 & 1) + (a == 1 ? t : 0), (float)(q >> 2) + (a == 2 ? t : 0)); cuts++; }
+        vec3 p = lo + (vec3((float)i, (float)j, (float)l) + m * (1 / (float)cuts)) * c; const float e = .006f; vec3 g;
+        for (int turn : 0..2) { g = vec3(s.at(p + vec3(e, 0, 0)) - s.at(p - vec3(e, 0, 0)), s.at(p + vec3(0, e, 0)) - s.at(p - vec3(0, e, 0)), s.at(p + vec3(0, 0, e)) - s.at(p - vec3(0, 0, e))).norm(); if (!turn) p = p - g * (s.at(p) * .8f); }      // (right onto the skin)
+        bool leg = p.y < .56f && fabsf(p.z) > .035f && ((p.x > .20f && p.x < .46f) || (p.x > -.60f && p.x < -.27f)) && (p.y < .45f || fabsf(p.z) > .10f);
+        id[AT(i, j, l)] = (int)k.vtx(mat, Vtx(p, g, vec2(p.x + p.z * .3f, p.y), leg ? .5f : .05f, dye ? dye(who, p, g) : vec3(0, 0, 0)));
+    }
+    for (int l : 1..nz - 1..1) for (int j : 1..ny - 1..1) for (int i : 1..nx - 1..1) for (int a : 0..3) {
+        float v = f[AT(i, j, l)], w = f[AT(i + (a == 0), j + (a == 1), l + (a == 2))]; if ((v < 0) == (w < 0)) continue; int q[4];
+        for (int e : 0..4) { int x = e == 1 || e == 2, y = e > 1; q[e] = a == 0 ? id[AT(i, j - x, l - y)] : a == 1 ? id[AT(i - y, j, l - x)] : id[AT(i - x, j - y, l)]; }
+        if (q[0] < 0 || q[1] < 0 || q[2] < 0 || q[3] < 0) continue;
+        if (v < 0) { k.tri(mat, (u32)q[0], (u32)q[1], (u32)q[2]); k.tri(mat, (u32)q[0], (u32)q[2], (u32)q[3]); } else { k.tri(mat, (u32)q[0], (u32)q[2], (u32)q[1]); k.tri(mat, (u32)q[0], (u32)q[3], (u32)q[2]); }
+    }
+    #undef AT
+    free(f); free(id);
+}
+struct Look { int kind; u32 seed; vec3 coat, dark, pale; };      // kind: 0 a horse, 1 a cow of one colour, 2 one with patches
+vec3 lerp3(vec3 a, vec3 b, float t) { return a + (b - a) * (t < 0 ? 0 : t > 1 ? 1 : t); }
+vec3 beast_dye(void *u, vec3 p, vec3 n) {
+    Look *l = u; vec3 c = l.coat * (.86f + .28f * noise(p * 7, l.seed)); c = lerp3(c, l.pale, .35f * (-n.y - .2f) * (p.y < .62f ? 1.f : .3f));      // paler under the belly
+    if (l.kind == 0) { c = lerp3(c, l.dark, (.40f - p.y) * 7); c = lerp3(c, l.dark, (p.x - .75f) * 12); }      // a bay: black below the knee and round the mouth
+    if (l.kind == 2) { float q = noise(p * 3.1f + vec3(4, 1, 7), l.seed) + .35f * noise(p * 9, l.seed); c = lerp3(c, l.pale, (q - .74f) * 14); }
+    if (l.kind && p.x > .70f && p.y > .85f) c = lerp3(c, vec3(.42f, .23f, .18f), (p.x - .765f) * 30);      // (a cow's wet nose)
+    return c;
+}
+void build_beast(Kit *k, Beast *b) {
+    bool cow = !strcmp(b.kind, "cow"), horse = !strcmp(b.kind, "horse"), wool = !cow && !horse; int leg = k.seg(9, 4); float turn = .10f * bell(k.seed, 2), c = .030f / fmaxf(.35f, sqrtf(k.detail)), F = .05f;
+    Skin s = {}; s.soft = .055f; s.seed = k.seed; Skin h = {}; h.soft = .035f; h.seed = k.seed; Skin *f = wool ? &h : &s;      // (a sheep's face and legs come out of the wool: a skin of their own)
+    #define V3 vec3
+    if (horse) {
+        s.add(V3(-.22f, .600f, 0), V3(.16f, .590f, 0), .180f, .180f, .80f); s.add(V3(.16f, .590f, 0), V3(.37f, .610f, 0), .180f, .125f, .78f); s.add(V3(-.24f, .625f, 0), V3(-.43f, .625f, 0), .172f, .135f, .86f);
+        s.add(V3(.10f, .735f, 0), V3(.30f, .765f, 0), .045f, .060f, .55f); s.pair(V3(-.40f, .610f, .065f), V3(-.345f, .455f, .085f), .125f, .070f, .72f); s.pair(V3(-.345f, .455f, .088f), V3(-.425f, .300f, .092f), .062f, .034f, .80f);
+        s.pair(V3(.27f, .670f, .060f), V3(.33f, .500f, .080f), .105f, .058f, .62f); s.pair(V3(.325f, .500f, .085f), V3(.325f, .290f, .088f), .050f, .031f, .85f);
+        s.add(V3(.33f, .690f, 0), V3(.43f, .850f, 0), .150f, .108f, .52f); s.add(V3(.43f, .850f, 0), V3(.545f, 1.035f, turn * .3f), .108f, .064f, .52f);
+        s.add(V3(.560f, 1.065f, turn * .35f), V3(.640f, 1.050f, turn * .6f), .056f, .062f, .70f); s.add(V3(.640f, 1.040f, turn * .6f), V3(.805f, .940f, turn), .064f, .046f, .66f); s.add(V3(.600f, 1.005f, turn * .5f), V3(.690f, .960f, turn * .6f), .066f, .044f, .60f); s.add(V3(.808f, .932f, turn), V3(.822f, .912f, turn), .046f, .042f, .84f);
+    } else if (cow) {
+        s.add(V3(-.24f, .575f, 0), V3(.12f, .560f, 0), .215f, .215f, .86f); s.add(V3(.12f, .565f, 0), V3(.37f, .600f, 0), .205f, .145f, .80f); s.add(V3(-.26f, .620f, 0), V3(-.47f, .640f, 0), .175f, .130f, .90f);
+        s.add(V3(-.46f, .745f, 0), V3(.26f, .755f, 0), .035f, .040f, 1.1f); s.pair(V3(-.36f, .735f, .100f), V3(-.40f, .725f, .105f), .040f, .036f, 1); s.pair(V3(-.41f, .600f, .080f), V3(-.355f, .450f, .100f), .125f, .066f, .72f); s.pair(V3(-.355f, .450f, .100f), V3(-.425f, .300f, .100f), .060f, .038f, .85f);
+        s.pair(V3(.28f, .640f, .080f), V3(.32f, .490f, .100f), .115f, .062f, .65f); s.pair(V3(.32f, .490f, .100f), V3(.325f, .290f, .098f), .054f, .037f, .9f); s.add(V3(-.27f, .415f, 0), V3(-.24f, .395f, 0), .080f, .070f, 1.1f);
+        s.add(V3(.35f, .670f, 0), V3(.545f, .990f, turn * .3f), .150f, .085f, .62f); s.add(V3(.36f, .545f, 0), V3(.535f, .850f, turn * .2f), .050f, .050f, .35f);      // (the dewlap)
+        s.add(V3(.555f, 1.085f, turn * .35f), V3(.620f, 1.055f, turn * .5f), .068f, .070f, .98f); s.add(V3(.620f, 1.045f, turn * .5f), V3(.755f, .955f, turn), .078f, .064f, .84f); s.add(V3(.595f, .995f, turn * .5f), V3(.690f, .950f, turn * .7f), .066f, .050f, .78f); s.add(V3(.760f, .945f, turn), V3(.776f, .932f, turn), .062f, .056f, 1.0f);
+    } else {
+        s.wool = .032f; s.soft = .08f; s.add(V3(-.30f, .585f, 0), V3(.24f, .580f, 0), .195f, .190f, .92f); s.add(V3(.22f, .600f, 0), V3(.38f, .660f, 0), .175f, .130f, .88f); s.pair(V3(-.36f, .560f, .06f), V3(-.35f, .450f, .085f), .120f, .070f, .9f); s.pair(V3(.27f, .560f, .06f), V3(.31f, .460f, .085f), .100f, .060f, .9f);
+        s.add(V3(.36f, .670f, 0), V3(.525f, .960f, turn * .25f), .160f, .092f, .86f); s.add(V3(.535f, 1.060f, turn * .3f), V3(.560f, 1.105f, turn * .3f), .050f, .040f, 1.0f); s.add(V3(-.48f, .640f, 0), V3(-.52f, .500f, 0), .045f, .032f, 1);
+        h.add(V3(.500f, 1.000f, turn * .3f), V3(.590f, 1.070f, turn * .45f), .060f, .062f, .80f); h.add(V3(.590f, 1.065f, turn * .45f), V3(.735f, .970f, turn), .066f, .044f, .74f); h.add(V3(.600f, 1.030f, turn * .5f), V3(.660f, .995f, turn * .6f), .045f, .030f, .72f); h.add(V3(.738f, .964f, turn), V3(.750f, .950f, turn), .042f, .037f, .90f);
+    }
+    Look look = {horse ? 0 : !strcmp(b.coat, "fur/cream") ? 1 : 2, k.seed, !strcmp(b.coat, "fur/cream") ? V3(.48f, .37f, .24f) : horse ? V3(.105f, .058f, .034f) : V3(.135f, .062f, .034f), V3(.022f, .017f, .014f), horse ? V3(.24f, .15f, .085f) : V3(.62f, .56f, .47f)};
+    s.lay(k, b.coat, c * (wool ? 1.1f : 1), V3(-.72f, .24f, -.36f), V3(1.0f, 1.26f, .36f), &look, wool ? NULL : beast_dye);
+    if (wool) h.lay(k, b.face, c * .8f, V3(.38f, .88f, -.16f), V3(.88f, 1.18f, .16f), &look, NULL);
+    vec3 h1 = f == &h ? V3(.590f, 1.075f, turn * .45f) : horse ? V3(.590f, 1.075f, turn * .45f) : V3(.585f, 1.085f, turn * .42f); const char *hide = wool ? b.face : b.coat; float wide = horse ? .042f : cow ? .072f : .050f;
+    for (int e : 0..2) {
+        float z = e ? 1.f : -1.f; int from = k.count(hide);
+        vec3 r = h1 + V3(horse ? -.030f : -.025f, horse ? .040f : .025f, z * wide * (horse ? .75f : 1)), q = horse ? V3(.10f, 1, z * .30f).norm() : V3(-.20f, cow ? -.05f : -.22f, z).norm(); float L = horse ? .090f : cow ? .130f : .115f;
+        Ring ear[4] = {Ring(r, .016f, F), Ring(r + q * (L * .35f), .024f, F), Ring(r + q * (L * .7f), .019f, F), Ring(r + q * L, .003f, F)}; k.tube(hide, ear, 4, leg); if (!wool) k.dye(hide, from, look.coat * .8f);
+        vec3 y = V3(horse ? .655f : .645f, horse ? 1.068f : 1.062f, turn * .6f + z * (horse ? .040f : cow ? .058f : .040f)); Ring eye[3] = {Ring(y - V3(0, .010f, 0), .004f, F), Ring(y, .0125f, F), Ring(y + V3(0, .010f, 0), .004f, F)}; k.tube("fur/dark", eye, 3, 5, true);
+        if (b.horns) { vec3 g = h1 + V3(-.02f, .05f, z * .050f); Ring horn[5] = {Ring(g, .018f, F), Ring(g + V3(0, .012f, z * .05f), .016f, F), Ring(g + V3(.02f, .035f, z * .095f), .012f, F), Ring(g + V3(.045f, .08f, z * .115f), .008f, F), Ring(g + V3(.055f, .13f, z * .105f), .002f, F)}; k.tube("fur/horn", horn, 5, 6); }
+        // below the knee: the cannon bone, the fetlock, the hoof
+        float o = .04f * bell(k.seed, 5 + (u32)e) * .3f, p = .04f * bell(k.seed, 8 + (u32)e) * .3f, w = z * (horse ? .090f : cow ? .099f : .085f), t = cow ? 1.30f : horse ? 1.08f : .92f;
+        #define L3(x, y, r) Ring(V3(x, y, w), (r) * t, .5f)
+        Ring fore[7] = {L3(.320f, wool ? .50f : .36f, wool ? .040f : .027f), L3(.325f, .300f, .030f), L3(.326f + o, .265f, .029f), L3(.324f + o, .205f, .0200f), L3(.326f + o, .105f, .0185f), L3(.330f + o, .075f, .0250f), L3(.342f + o, .038f, .0205f)};
+        Ring hind[7] = {L3(wool ? -.36f : -.400f, wool ? .48f : .36f, wool ? .050f : .030f), L3(-.428f, .305f, .034f), L3(-.442f + p, .270f, .029f), L3(-.436f + p, .205f, .0215f), L3(-.426f + p, .105f, .0195f), L3(-.424f + p, .075f, .0260f), L3(-.412f + p, .038f, .0210f)};
+        from = k.count(hide); k.tube(hide, fore, 7, leg); k.tube(hide, hind, 7, leg); if (horse) k.dye(hide, from, look.dark); else if (cow) k.dye(hide, from, look.kind == 2 ? look.pale : look.coat * .75f);
+        Ring hf[2] = {L3(.341f + o, .044f, .0255f), L3(.350f + o, 0, .0335f)}, hh[2] = {L3(-.413f + p, .044f, .0260f), L3(-.404f + p, 0, .0335f)}; k.tube("fur/dark", hf, 2, leg, true); k.tube("fur/dark", hh, 2, leg, true);
+    }
+    if (horse) {
+        vec3 c0 = V3(.215f, .845f, 0), c1 = V3(.315f, .935f, 0), c2 = V3(.420f, 1.050f, turn * .2f), c3 = V3(.548f, 1.135f, turn * .35f); int locks = k.seg(24, 8);      // the mane: it stands on the crest and falls to one side; some of it over the brow
+        for (int i : 0..locks) { float u = (float)i / (float)(locks - 1); vec3 p = c0.mix(c1, u).mix(c1.mix(c2, u), u).mix(c1.mix(c2, u).mix(c2.mix(c3, u), u), u); float l = .13f * between(k.seed, 40 + (u32)i, .75f, 1.2f) * (.6f + .8f * sinf(u * PI));
+            Ring mn[4] = {Ring(p + V3(.010f, -.035f, 0), .020f, F), Ring(p + V3(-.004f, .012f, .012f), .024f, F), Ring(p + V3(-.012f, -l * .45f, .052f + .012f * u), .022f, F), Ring(p + V3(-.030f, -l, .060f), .005f, F)}; k.tube("fur/black", mn, 4, 4, true); }
+        Ring lock[3] = {Ring(V3(.560f, 1.120f, turn * .4f), .018f, F), Ring(V3(.615f, 1.110f, turn * .5f), .016f, F), Ring(V3(.655f, 1.075f, turn * .6f), .004f, F)}; k.tube("fur/black", lock, 3, 4, true);
+        for (int i : 0..3) { float z = ((float)i - 1) * .020f; Ring tl[6] = {Ring(V3(-.535f, .705f, z * .3f), .020f, F), Ring(V3(-.590f, .690f, z * .5f), .026f, F), Ring(V3(-.630f, .590f, z), .032f, F), Ring(V3(-.640f, .450f, z * 1.4f), .034f, F), Ring(V3(-.632f, .320f, z * 1.5f), .026f, F), Ring(V3(-.620f, .200f - .03f * (float)i, z * 1.2f), .005f, F)}; k.tube("fur/black", tl, 6, 5, true); }
+    } else if (cow) { int from = k.count(b.coat); Ring tail[5] = {Ring(V3(-.560f, .735f, 0), .024f, F), Ring(V3(-.610f, .690f, 0), .017f, F), Ring(V3(-.618f, .520f, .01f), .011f, F), Ring(V3(-.612f, .360f, .02f), .010f, F), Ring(V3(-.608f, .325f, .02f), .014f, F)}; k.tube(b.coat, tail, 5, 5, true); k.dye(b.coat, from, look.coat);
+        Ring tuft[3] = {Ring(V3(-.608f, .335f, .02f), .014f, F), Ring(V3(-.605f, .270f, .02f), .026f, F), Ring(V3(-.602f, .200f, .02f), .004f, F)}; k.tube("fur/dark", tuft, 3, 5, true);
+        for (int e : 0..4) { vec3 u = V3(-.285f + .045f * (float)(e & 1), .335f, (e & 2 ? 1.f : -1.f) * .030f); Ring teat[2] = {Ring(u, .014f, F), Ring(u - V3(0, .040f, 0), .009f, F)}; k.tube("fur/pink", teat, 2, 5, true); } }
+    #undef L3
+    #undef V3
+    k.foot = .5f;
+}
+int main() { recipe("life/beast", "a sheep, a cow or a horse", beast_def, build_beast); preset("white", "{face: 'fur/white'}"); preset("cow", "{kind: 'cow', coat: 'fur/cow', face: 'fur/cow', horns: true}"); preset("horse", "{kind: 'horse', coat: 'fur/roe', face: 'fur/roe'}"); preset("cream", "{kind: 'cow', coat: 'fur/cream', face: 'fur/white', horns: false}"); }

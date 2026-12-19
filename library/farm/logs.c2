@@ -1,0 +1,68 @@
+// farm/logs: houses of logs, as in the wooded hills: a long house with the parlour, the hall and the stable under one low roof, and a store for grain on posts, away from the fire, where no mouse gets in.
+// After the plans in llm-arzgebirg-1 (src/world/house.c, github.com/floooh/llm-arzgebirg-1, The Unlicense), made anew with core/kit. Along x, the front toward +z.
+#import "core/kit"
+#import "core/roof"
+#import "farm/dress"
+#import "farm/field"
+
+struct Gap { float x0, x1, y0, y1; bool door; };
+// a wall of round logs from o along al, L long, H high: at its ends they reach past the corner, every second one a little higher than those of the next wall. The gaps are cut out and framed
+void logwall(Kit *k, vec3 o, vec3 al, float L, float H, Gap *g, int n, float lift, u32 q) {
+    float D = .25f; int rows = (int)(H / D) + 1; vec3 out = al.cross(vec3(0, 1, 0)); bool fine = k.has(.3f); const char *m = "wood/dark";
+    if (!fine) { float yaw = atan2f(-al.z, al.x); vec3 c = o + al * (L * .5f); k.box(m, c.x, c.z, L, .22f, H + .4f, -.4f, yaw); for (int i : 0..n) { vec3 a = o + al * g[i].x0 + out * .12f, b = o + al * g[i].x1 + out * .12f; vec3 u = vec3(0, g[i].y0, 0), v = vec3(0, g[i].y1, 0); if (g[i].door) k.quad("wood/weathered", a + u, b + u, b + v, a + v); else pane(k, a + u, al, g[i].x1 - g[i].x0, g[i].y1 - g[i].y0, (u32)(g[i].x0 * 8)); } return; }
+    for (int r : 0..rows) {
+        float y = D * (r + .5f) + lift - .10f, at = -.30f; if (y + .10f > H) break; void piece(Kit *k, const char *m, vec3 o, vec3 al, vec3 out, float x0, float x1, float y, u32 s) { if (x1 - x0 < .08f) return; float r0 = between(s, 1, .125f, .142f), r1 = between(s, 2, .125f, .142f); int from = k.count(m); Ring t[3] = {Ring(o + al * x0 + vec3(0, y, 0), r0, 0), Ring(o + al * ((x0 + x1) * .5f) + out * between(s, 3, -.015f, .015f) + vec3(0, y + between(s, 4, -.012f, .012f), 0), (r0 + r1) * .5f, 0), Ring(o + al * x1 + vec3(0, y, 0), r1, 0)}; k.tube(m, t, 3, 7, true); k.dye(m, from, material(m).rgb * between(s, 5, .85f, 1.65f)); }
+        for (int i : 0..n) if (y > g[i].y0 - .02f && y < g[i].y1 + .02f) { piece(k, m, o, al, out, at, g[i].x0, y, key(q, (u32)(r * 9 + i))); at = g[i].x1; } piece(k, m, o, al, out, at, L + .30f, y, key(q, (u32)(r * 9 + 8)));
+        vec3 c = o + vec3(0, y + D * .5f, 0) + out * .035f; float w0 = 0; for (int i : 0..=n) { float w1 = L; if (i < n) { if (!(y + .12f > g[i].y0 && y + .12f < g[i].y1)) continue; w1 = g[i].x0; } if (w1 - w0 > .05f) k.quad("house/lime", c + al * w0 - vec3(0, .045f, 0), c + al * w1 - vec3(0, .045f, 0), c + al * w1 + vec3(0, .045f, 0), c + al * w0 + vec3(0, .045f, 0)); if (i < n) w0 = g[i].x1; }      // moss and clay between them, with lime over it
+    }
+    for (int i : 0..n) hole(k, o + al * g[i].x0, al, out, g[i], .06f);
+}
+void hole(Kit *k, vec3 a, vec3 al, vec3 out, Gap g, float in) {      // what stands in a gap: a door of boards or a small dark window with its frame
+    float w = g.x1 - g.x0, h = g.y1 - g.y0; vec3 y = vec3(0, 1, 0), p = a + y * g.y0 - out * in; if (g.door) { for (int i : 0..4) { vec3 c = p + al * (w * (i + .5f) / 4); float yaw = atan2f(-al.z, al.x); k.box("wood/weathered", c.x, c.z, w / 4 - .012f, .05f, h - .02f, p.y, yaw); } for (int e : 0..2) beam(k, "wood/dark", p + out * .04f + y * (.3f + e * (h - .6f)), p + al * w + out * .04f + y * (.3f + e * (h - .6f)), .05f, .11f); }
+    else { pane(k, p, al, w, h, (u32)(g.x0 * 8)); beam(k, "wood/frame", p + al * (w * .5f) + out * .03f, p + al * (w * .5f) + out * .03f + y * h, .05f, .05f); }
+    vec3 f = out * .10f; beam(k, "wood/pale", p + f - y * .05f, p + f + y * (h + .05f), .12f, .26f); beam(k, "wood/pale", p + f + al * w - y * .05f, p + f + al * w + y * (h + .05f), .12f, .26f); beam(k, "wood/pale", p + f - al * .14f + y * (h + .05f), p + f + al * (w + .14f) + y * (h + .05f), .26f, .13f); if (!g.door) beam(k, "wood/pale", p + f - al * .1f - y * .05f, p + f + al * (w + .1f) - y * .05f, .28f, .07f);
+}
+// a wall of clay between timbers
+void claywall(Kit *k, vec3 o, vec3 al, float L, float H, Gap *g, int n, u32 q) {
+    vec3 out = al.cross(vec3(0, 1, 0)), y = vec3(0, 1, 0); float at = 0; for (int i : 0..=n) { float to = i < n ? g[i].x0 : L; void face(Kit *k, vec3 o, vec3 al, float x0, float x1, float y0, float y1) { if (x1 - x0 < .02f || y1 - y0 < .02f) return; vec3 n = al.cross(vec3(0, 1, 0)); const char *m = "house/lime"; int from = k.count(m); k.quad(m, o + al * x0 + vec3(0, y0, 0), o + al * x1 + vec3(0, y0, 0), o + al * x1 + vec3(0, y1, 0), o + al * x0 + vec3(0, y1, 0)); } face(k, o, al, at, to, -.3f, H); if (i < n) { face(k, o, al, g[i].x0, g[i].x1, -.3f, g[i].y0); face(k, o, al, g[i].x0, g[i].x1, g[i].y1, H); at = g[i].x1; } }
+    int m = (int)(L / 1.15f) + 1; for (int i : 0..=m) { float x = L * i / m; bool open = false; for (int e : 0..n) open |= x > g[e].x0 - .1f && x < g[e].x1 + .1f; if (!open) beam(k, "wood/dark", o + al * x + out * .02f - y * .2f, o + al * x + out * .02f + y * H, .15f, .08f); }
+    for (int e : 0..3) { float h = e == 0 ? .12f : e == 1 ? H * .52f : H - .07f; at = 0; for (int i : 0..=n) { bool cut = i < n && h > g[i].y0 - .05f && h < g[i].y1 + .05f; if (i < n && !cut) continue; float to = i < n ? g[i].x0 : L; beam(k, "wood/dark", o + al * at + out * .025f + y * h, o + al * to + out * .025f + y * h, .08f, .14f); if (i < n) at = g[i].x1; } }
+    if (k.has(.3f)) { beam(k, "wood/dark", o + al * .1f + out * .015f + y * .15f, o + al * (L / m) + out * .015f + y * (H * .52f), .06f, .12f); beam(k, "wood/dark", o + al * (L - .1f) + out * .015f + y * .15f, o + al * (L - L / m) + out * .015f + y * (H * .52f), .06f, .12f); for (int i : 0..n) hole(k, o + al * g[i].x0, al, out, g[i], .05f); }
+}
+void boards(Kit *k, vec3 o, vec3 al, float L, float H, Gap *g, int n, u32 q) {      // upright boards, no two as long or as grey
+    vec3 out = al.cross(vec3(0, 1, 0)); float yaw = atan2f(-al.z, al.x); int m = k.has(.3f) ? (int)(L / .22f) : 1; for (int i : 0..m) { float x0 = L * i / m, w = L / m, c = x0 + w * .5f; u32 s = key(q, (u32)i); bool cut = false; for (int e : 0..n) cut |= k.has(.3f) && c > g[e].x0 && c < g[e].x1 && g[e].door; if (cut) continue; vec3 p = o + al * c + out * between(s, 1, .0f, .02f); int from = k.count("wood/weathered"); k.box("wood/weathered", p.x, p.z, w - .008f, .04f, H + .25f - between(s, 2, 0, .08f), -.2f, yaw); k.dye("wood/weathered", from, material("wood/weathered").rgb * between(s, 3, .72f, 1.2f)); }
+    for (int i : 0..n) if (g[i].door && k.has(.3f)) hole(k, o + al * g[i].x0, al, out, g[i], .02f);
+}
+// a roof with its gables cut back at the top: a, how much of the gable's height the hip takes
+void hipped(Kit *k, const char *m, float L, float W, float eave, float rise, float over, float ends, float hip, float thick, float x, u32 q) {
+    float t = rise / (W * .5f), Z = W * .5f + over, lo = eave - over * t, X = L * .5f + ends, top = eave + rise, hy = top - hip * rise, hz = (top - hy) / t, in = hip > 0 ? hz * .85f : 0; vec3 up = vec3(0, thick, 0), dn = vec3(0, -.05f, 0); float sag = .010f * L;
+    for (int s : 0..2) { float g = s ? 1 : -1; vec3 a = vec3(x - g * X, lo, g * Z), b = vec3(x + g * X, lo, g * Z), c = vec3(x + g * X, hy, g * hz), d = vec3(x - g * X, hy, g * hz), e = vec3(x + g * (X - in), top, 0), f = vec3(x - g * (X - in), top, 0);
+        slope(k, m, a + up, b + up, c + up, d + up, sag * .5f, key(q, (u32)s)); if (hip > 0) slope(k, m, d + up, c + up, e + up, f + up, sag * .5f, key(q, 3 + (u32)s)); k.quad("wood/dark", b, a, d, c); if (hip > 0) k.quad("wood/dark", c, d, f, e); k.quad(m, a, b, b + up, a + up); k.quad(m, b, c, c + up, b + up); k.quad(m, d, a, a + up, d + up);
+        if (hip > 0) { vec3 h0 = vec3(x + g * X, hy, hz * g), h1 = vec3(x + g * X, hy, -hz * g), r = vec3(x + g * (X - in), top, 0); slope(k, m, h0 + up, h1 + up, r + up, r + up, 0, key(q, 7 + (u32)s)); k.quad("wood/dark", h1, h0, r, r); k.quad(m, h0, h1, h1 + up, h0 + up); } }
+    ridge(k, m, vec3(x - X + in, top + thick, 0), vec3(x + X - in, top + thick, 0), sag * .5f, key(q, 9));
+}
+void boardgable(Kit *k, float x, float g, float W, float eave, float rise, float hip, u32 q) {      // boards that follow the roof
+    int n = k.has(.3f) ? (int)(W / .24f) : 5; for (int i : 0..n) { float z0 = W * ((float)i / n - .5f), z1 = W * ((float)(i + 1) / n - .5f), top = eave + rise * (1 - hip); float Y(float z, float eave, float rise, float W, float top) { return fminf(top, eave + rise * (1 - fabsf(z) / (W * .5f))); } float y0 = Y(z0, eave, rise, W, top), y1 = Y(z1, eave, rise, W, top); int from = k.count("wood/weathered"); vec3 o = vec3(x + g * between(key(q, (u32)i), 1, 0, .02f), 0, 0), a = o + vec3(0, eave - .12f, z0), b = o + vec3(0, eave - .12f, z1), c = o + vec3(0, y1, z1), d = o + vec3(0, y0, z0); if (g > 0) k.quad("wood/weathered", b, a, d, c); else k.quad("wood/weathered", a, b, c, d); k.dye("wood/weathered", from, material("wood/weathered").rgb * between(key(q, (u32)i), 2, .65f, 1.2f)); }
+}
+struct Longhouse { float length [[clamp(9, 24)]]; float width [[clamp(5, 9)]]; float wall [[clamp(1.8, 3.2)]]; float rise [[clamp(.45, .8)]]; float hip [[clamp(0, .9)]]; }; Longhouse longhouse_def = {15.5f, 6.6f, 2.15f, .62f, .42f};
+void build_longhouse(Kit *k, Longhouse *b) {
+    float L = b.length, W = b.width, H = b.wall, P = .36f * L, A = .24f * L, S = L - P - A, X = L * .5f, Z = W * .5f, R = W * b.rise; u32 q = key(k.seed, 3); vec3 e = vec3(1, 0, 0), w = vec3(-1, 0, 0);
+    k.box("house/stone", 0, 0, L + .25f, W + .25f, .85f, -.75f);      // (it stands on a low wall of field stones, or the damp would have it)
+    Gap f[2] = {Gap(P * .22f, P * .22f + .62f, .95f, 1.60f, false), Gap(P * .66f, P * .66f + .62f, .95f, 1.60f, false)}, s = Gap(W * .5f - .31f, W * .5f + .31f, .95f, 1.6f, false); logwall(k, vec3(-X, .08f, Z), e, P, H - .08f, f, 2, 0, key(q, 1)); logwall(k, vec3(-X, .08f, -Z), vec3(0, 0, 1), W, H - .08f, &s, 1, .125f, key(q, 2)); Gap none = {}; logwall(k, vec3(-X + P, .08f, -Z), w, P, H - .08f, &none, 0, 0, key(q, 3));
+    Gap d[2] = {Gap(A * .30f, A * .30f + 1.02f, .10f, 1.98f, true), Gap(A * .78f, A * .78f + .5f, 1.0f, 1.55f, false)}; claywall(k, vec3(-X + P, 0, Z), e, A, H, d, 2, key(q, 4)); Gap t = Gap(A * .4f, A * .4f + .5f, 1.0f, 1.5f, false); claywall(k, vec3(-X + P + A, 0, -Z), w, A, H, &t, 1, key(q, 5));
+    Gap g = Gap(S * .42f, S * .42f + 1.35f, .06f, 1.95f, true); boards(k, vec3(-X + P + A, 0, Z), e, S, H, &g, 1, key(q, 6)); boards(k, vec3(X, 0, Z), vec3(0, 0, -1), W, H, &none, 0, key(q, 7)); boards(k, vec3(X, 0, -Z), w, S, H, &none, 0, key(q, 8));
+    boardgable(k, -X - .02f, -1, W, H, R, b.hip, key(q, 9)); boardgable(k, X + .02f, 1, W, H, R, b.hip, key(q, 10)); hipped(k, "thatch", L, W, H, R, .62f, .38f, b.hip, .30f, 0, key(q, 11)); k.box("house/step", -X + P + A * .30f + .51f, Z + .32f, 1.4f, .75f, .42f, -.34f);
+    if (k.has(.3f)) { for (int i : 0..2) { float x = -X + P + A * (i ? .9f : .2f), y = H + R * .80f; vec3 a = vec3(x - .42f, y, R > 0 ? Z * .20f + .22f : 0), c = vec3(x + .42f, y, a.z), u = vec3(0, .34f, -.10f); k.quad("stone/gap", a, c, c + u, a + u); beam(k, "wood/dark", a - vec3(.1f, 0, 0) + u, c + vec3(.1f, 0, 0) + u, .16f, .06f); }      // (no chimney: the smoke goes out under the ridge)
+        woodstack(k, vec3(-X + P * .5f, 0, -Z), w, vec3(0, 0, -1), P * .7f, 1.25f, key(q, 20)); k.box("wood/pale", -X + P * .45f, Z + .42f, 1.7f, .32f, .06f, .42f); for (int i : 0..2) k.box("wood/dark", -X + P * .45f + (i ? .7f : -.7f), Z + .42f, .09f, .28f, .62f, -.2f); rainbarrel(k, vec3(X - .5f, 0, Z + .45f)); }
+    k.foot = X;
+}
+struct Granary { float length [[clamp(3, 7)]]; float width [[clamp(3, 6)]]; float posts [[clamp(.4, 1.4)]]; }; Granary granary_def = {4.6f, 3.9f, .85f};
+void build_granary(Kit *k, Granary *b) {      // on posts with flat stones on them
+    float X = b.length * .5f, Z = b.width * .5f, Y = b.posts, H = 1.9f; u32 q = key(k.seed, 4); for (int i : 0..9) { float x = (i % 3 - 1) * (X - .15f), z = (i / 3 - 1) * (Z - .15f); vec2 p[3] = {vec2(.17f, -.5f), vec2(.13f, Y - .20f), vec2(.0f, Y - .20f)}, c[4] = {vec2(.05f, Y - .21f), vec2(.33f, Y - .19f), vec2(.31f, Y - .12f), vec2(0, Y - .10f)}; k.lathe("wood/dark", p, 3, x, z, 0, 7); k.lathe("stone", c, 4, x, z, 0, 9); }
+    for (int i : 0..3) beam(k, "wood/dark", vec3(-X - .3f, Y, (i - 1) * (Z - .15f)), vec3(X + .3f, Y, (i - 1) * (Z - .15f)), .22f, .22f); k.box("wood/weathered", 0, 0, 2 * X, 2 * Z, .07f, Y + .10f);
+    Gap d = Gap(X - .45f, X + .45f, .12f, 1.62f, true), none = {}, v = Gap(Z - .2f, Z + .2f, 1.1f, 1.45f, false); vec3 o = vec3(0, Y + .16f, 0); logwall(k, o + vec3(-X, 0, Z), vec3(1, 0, 0), 2 * X, H, &d, 1, 0, key(q, 1)); logwall(k, o + vec3(X, 0, -Z), vec3(-1, 0, 0), 2 * X, H, &none, 0, 0, key(q, 2)); logwall(k, o + vec3(X, 0, Z), vec3(0, 0, -1), 2 * Z, H, &v, 1, .125f, key(q, 3)); logwall(k, o + vec3(-X, 0, -Z), vec3(0, 0, 1), 2 * Z, H, &none, 0, .125f, key(q, 4));
+    float E = Y + H + .12f, R = 2 * Z * .66f; boardgable(k, -X - .02f, -1, 2 * Z, E, R, .5f, key(q, 5)); boardgable(k, X + .02f, 1, 2 * Z, E, R, .5f, key(q, 6)); hipped(k, "roof", 2 * X, 2 * Z, E, R, .42f, .40f, .5f, .07f, 0, key(q, 7));
+    vec3 a = vec3(0, -.05f, Z + 1.25f), c = vec3(0, Y + .16f, Z + .16f); for (int e : 0..2) beam(k, "wood/weathered", a + vec3(e ? .36f : -.36f, 0, 0), c + vec3(e ? .36f : -.36f, 0, 0), .07f, .16f); for (int i : 0..4) { vec3 p = a.mix(c, (i + .8f) / 4.4f); k.box("wood/pale", p.x, p.z, .78f, .24f, .05f, p.y); }
+    k.foot = .4f;
+}
+int main() { recipe("farm/longhouse", "a long house: parlour of logs, hall of clay, stable of boards", longhouse_def, build_longhouse); recipe("farm/granary", "a store of logs on posts", granary_def, build_granary); return 0; }

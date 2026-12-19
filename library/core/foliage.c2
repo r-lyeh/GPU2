@@ -1,0 +1,626 @@
+// core/foliage: sprays, fronds, grasses and flowers, painted leaf by leaf. Each leaf has its ribs, its fold and its own light; what lies under another is darker, and the picture knows which way each leaf faces.
+// From Andre Weissflog's Miriquidi (github.com/floooh/llm-arzgebirg-1, src/procgen/foliage.c, The Unlicense), turned into C2. docs/ROADMAP-MIRIQUIDI.md says what came from there.
+#import "core/kit"
+
+[[export]] struct Dab { float r, g, b, a, nx, ny, ao; };      // colour (linear), how solid, which way it faces, how open it lies
+[[export]] enum Spray { SPRAY_SPRUCE, SPRAY_FIR, SPRAY_BEECH, SPRAY_OAK, SPRAY_LINDEN, SPRAY_ROWAN, SPRAY_APPLE, SPRAY_HAZEL, SPRAY_FERN, SPRAY_GRASS, SPRAY_KNAPWEED, SPRAY_RYE, SPRAY_OATS, SPRAY_BLUEBERRY, SPRAY_SEDGE, SPRAY_DEAD, SPRAY_MAPLE, SPRAY_BIRCH, SPRAY_PINE, SPRAY_ALDER, SPRAY_WILLOW, SPRAY_SALLOW, SPRAY_ASPEN, SPRAY_THORN, SPRAY_HOP, SPRAY_HAREBELL, SPRAY_YARROW, SPRAY_GOLDENROD, SPRAY_IVY, SPRAY_DAISY, SPRAY_BUTTERCUP, SPRAY_POPPY, SPRAY_CAMPION, SPRAY_MARIGOLD, SPRAY_FORGET, SPRAY_FLAX, SPRAYS };
+enum { CELL = 512 };
+Dab *canvas; u32 state;
+struct Brush { vec2 tilt; float ao; };
+Brush brush;
+float ran_f() { state ^= state << 13; state ^= state >> 17; state ^= state << 5; return (float)(state & 0xFFFF) / 65536.0f; }
+float ran(float lo, float hi) { return lo + (hi - lo) * ran_f(); }
+int ran_int(int n) { return (int)(ran_f() * (float)n); }
+int clampi(int x, int lo, int hi) { return x < lo ? lo : x > hi ? hi : x; }
+float step01(int i, int n) { return n > 1 ? (float)i / (float)(n - 1) : 0.5f; }
+vec3 srgb_to_linear(u32 c) { return vec3(powf((float)(c >> 16 & 255) / 255, 2.2f), powf((float)(c >> 8 & 255) / 255, 2.2f), powf((float)(c & 255) / 255, 2.2f)); }
+vec3 c_mix(vec3 a, vec3 b, float t) { return vec3(mixf(a.x, b.x, t), mixf(a.y, b.y, t), mixf(a.z, b.z, t)); }
+vec2 p_mix(vec2 a, vec2 b, float t) { return vec2(mixf(a.x, b.x, t), mixf(a.y, b.y, t)); }
+vec3 c_mul(vec3 a, float s) { return vec3(a.x * s, a.y * s, a.z * s); }
+void tilt_brush(float amount) { brush.tilt = vec2(ran(-amount, amount), ran(-amount, amount)); }
+void put(int x, int y, vec3 c, vec2 n, float k) {
+    Dab *p = &canvas[y * CELL + x];
+    p.r = mixf(p.r, c.x, k); p.g = mixf(p.g, c.y, k); p.b = mixf(p.b, c.z, k); p.a = p.a + (1 - p.a) * k;
+    p.nx = mixf(p.nx, n.x, k); p.ny = mixf(p.ny, n.y, k); p.ao = mixf(p.ao, brush.ao, k);
+}
+
+// a line which gets thinner, coordinates are 0 to 1
+void stroke(vec2 a, vec2 b, float ra, float rb, vec3 ca, vec3 cb) {
+    const float r = fmaxf(ra, rb) + 1.5f / CELL;
+    const int x0 = clampi((int)((fminf(a.x, b.x) - r) * CELL), 1, CELL - 2),
+              x1 = clampi((int)((fmaxf(a.x, b.x) + r) * CELL), 1, CELL - 2);
+    const int y0 = clampi((int)((fminf(a.y, b.y) - r) * CELL), 0, CELL - 2),
+              y1 = clampi((int)((fmaxf(a.y, b.y) + r) * CELL), 0, CELL - 2);
+    const float dx = b.x - a.x, dy = b.y - a.y, inv = 1.0f / fmaxf(dx * dx + dy * dy, 1e-8f);
+    for (int y = y0; y <= y1; y++) {
+        for (int x = x0; x <= x1; x++) {
+            const float px = ((float)x + 0.5f) / CELL - a.x, py = ((float)y + 0.5f) / CELL - a.y;
+            const float t = sat((px * dx + py * dy) * inv);
+            const float ex = px - t * dx, ey = py - t * dy;
+            const float d = sqrtf(ex * ex + ey * ey) - mixf(ra, rb, t);
+            const float cov = sat(0.5f - d * CELL);
+            if (cov > 0.0f) {
+                // round, like a cylinder
+                const float k = 0.7f / fmaxf(mixf(ra, rb, t), 1.0f / CELL);
+                put(x, y, c_mix(ca, cb, t), vec2(brush.tilt.x + k * ex, brush.tilt.y + k * ey), cov);
+            }
+        }
+    }
+}
+
+typedef enum { LEAF_OVAL, LEAF_OAK, LEAF_HEART, LEAF_MAPLE, NUM_LEAF_SHAPES } leaf_shape_t;
+
+float exact_leaf_width(leaf_shape_t shape, float t) {
+    switch (shape) {
+        case LEAF_OAK: return powf(sinf(PI * powf(t, 1.35f)), 0.7f) * (0.72f + 0.28f * cosf(t * 24.0f));
+        case LEAF_HEART: return powf(sinf(PI * powf(t, 0.55f)), 0.8f) * mixf(1.1f, 0.85f, t);
+        default: return powf(sinf(PI * powf(t, 0.85f)), 0.85f);
+    }
+}
+
+// for each pixel of a leaf
+float leaf_width(leaf_shape_t shape, float t) {
+    enum { NUM = 4096 };
+    static float table[NUM_LEAF_SHAPES][NUM + 1];
+    if (table[shape][NUM / 2] == 0.0f) {
+        for (int i = 1; i < NUM; i++) {
+            table[shape][i] = exact_leaf_width(shape, (float)i / (float)NUM);
+        }
+    }
+    const float x = t * (float)NUM;
+    const int i = (int)x;
+    return mixf(table[shape][i], table[shape][i + 1], x - (float)i);
+}
+
+#define WIDEST_LEAF (1.12f)         // more than the highest result of leaf_width()
+
+void one_leaf(vec2 pos, float angle, float len, float width, leaf_shape_t shape, vec3 color) {
+    const float c = cosf(angle), s = sinf(angle);
+    const int x0 = clampi((int)((pos.x - len) * CELL), 1, CELL - 2),
+              x1 = clampi((int)((pos.x + len) * CELL), 1, CELL - 2);
+    const int y0 = clampi((int)((pos.y - len) * CELL), 0, CELL - 2),
+              y1 = clampi((int)((pos.y + len) * CELL), 0, CELL - 2);
+    const float light = ran(0.72f, 1.2f);
+    const float border = 5.0f / CELL;
+    tilt_brush(0.55f);
+    for (int y = y0; y <= y1; y++) {
+        for (int x = x0; x <= x1; x++) {
+            const float px = ((float)x + 0.5f) / CELL - pos.x, py = ((float)y + 0.5f) / CELL - pos.y;
+            const float t = (px * c + py * s) / len, v = -px * s + py * c;
+            // most pixels are too far away from the leaf to change anything
+            if (t <= 0.0f || t >= 1.0f || fabsf(v) > 0.5f * width * WIDEST_LEAF + border) {
+                continue;
+            }
+            const float w = 0.5f * width * leaf_width(shape, t);
+            const float cov = sat((w - fabsf(v)) * CELL + 0.5f);
+            if (cov <= 0.0f) {
+                // the leaves below are darker around this one
+                Dab *p = &canvas[y * CELL + x];
+                p->ao = fmaxf(p->ao * mixf(0.72f, 1.0f, sat((fabsf(v) - w) / border)), fminf(p->ao, 0.25f));
+                continue;
+            }
+            // middle rib, side ribs, and one half is brighter than the other
+            const float rib = smooth(1.4f / CELL, 0.3f / CELL, fabsf(v));
+            const float side = 0.5f + 0.5f * cosf((t * 9.0f - fabsf(v) / width * 3.0f) * 2.0f * PI);
+            const float shade = light * (v > 0.0f ? 1.08f : 0.9f) * (0.92f + 0.10f * side) + 0.25f * rib;
+            // both halves are folded up, and the end hangs down
+            const float fold = v > 0.0f ? -0.30f : 0.30f, hang = 0.7f * (t - 0.4f);
+            const vec2 n = vec2(brush.tilt.x + hang * c - fold * s, brush.tilt.y + hang * s + fold * c);
+            put(x, y, c_mul(color, shade), n, cov);
+        }
+    }
+}
+
+vec2 polar(vec2 p, float angle, float r) {
+    return vec2(p.x + r * cosf(angle), p.y + r * sinf(angle));
+}
+
+vec3 vary(u32 a, u32 b) {
+    return c_mix(srgb_to_linear(a), srgb_to_linear(b), ran(0.0f, 1.0f));
+}
+
+#define UP (0.5f * PI)
+
+//=== cells ====================================================================
+void needles(vec2 a, vec2 b, float len, float spread, int num, vec3 dark, vec3 light) {
+    const float dir = atan2f(b.y - a.y, b.x - a.x);
+    for (int i = 0; i < num; i++) {
+        const float t = step01(i, num);
+        const vec2 p = p_mix(a, b, t);
+        const float l = len * (1.0f - 0.35f * t) * ran(0.75f, 1.2f);
+        const float side = (i & 1) ? 1.0f : -1.0f;
+        // the end of a twig is younger and brighter
+        const vec3 c = c_mix(dark, light, sat(0.75f * t + ran(-0.25f, 0.35f)));
+        // needles point away from the twig on both sides
+        const float out = 0.45f * side;
+        brush.tilt = vec2(ran(-0.35f, 0.35f) - out * sinf(dir), ran(-0.35f, 0.35f) + out * cosf(dir));
+        stroke(p, polar(p, dir + side * ran(0.5f, 1.0f) * spread, l), 0.0021f, 0.0010f, c_mul(c, 0.65f), c);
+    }
+}
+
+// a side branch with twigs on both sides, 'spread' is the angle of the twigs
+void conifer_branch(vec2 p, float angle, float len, float spread, vec3 dark, vec3 light) {
+    const vec3 wood = srgb_to_linear(0x3E3024);
+    const vec2 q = polar(p, angle, len);
+    stroke(p, q, 0.0035f, 0.0012f, wood, wood);
+    const int subs = 3 + (int)(len * 44.0f);
+    for (int k = 0; k < subs; k++) {
+        const float u = ((float)k + ran(0.2f, 0.8f)) / (float)subs;
+        const float l = (0.030f + 0.30f * len * powf(1.0f - u, 0.8f)) * ran(0.6f, 1.15f);
+        const vec2 r = p_mix(p, q, u);
+        const float side = (k & 1) ? 1.0f : -1.0f;
+        // twigs in the back are darker
+        const float shade = ran(0.55f, 1.1f);
+        brush.ao = mixf(0.35f, 1.0f, sat((shade - 0.55f) / 0.4f)) * mixf(0.55f, 1.0f, u);
+        needles(
+            r, polar(r, angle + side * spread * ran(0.75f, 1.2f), l), 0.0125f, 0.95f, 8 + (int)(l * 420.0f),
+            c_mul(dark, shade), c_mul(light, shade)
+        );
+    }
+    brush.ao = 1.0f;
+    needles(p, q, 0.0135f, 0.95f, 10 + (int)(len * 420.0f), dark, light);
+}
+
+void paint_conifer(bool fir) {
+    const vec3 dark = srgb_to_linear(fir ? 0x172019 : 0x171E15), light = srgb_to_linear(fir ? 0x2E3A2E : 0x323B26);
+    const vec3 wood = srgb_to_linear(0x3E3024);
+    const vec2 root = vec2(0.5f, 0.0f), tip = vec2(0.5f, 0.95f);
+    stroke(root, tip, 0.008f, 0.002f, wood, wood);
+    const int num = fir ? 20 : 18;
+    for (int i = 0; i < num; i++) {
+        const float t = step01(i, num);
+        // there are nearly no needles close to the trunk
+        const float shape = powf(1.0f - 0.90f * t, 0.75f) * smooth(-0.30f, 0.22f, t);
+        for (int side = -1; side <= 1; side += 2) {
+            const float len = 0.49f * shape * ran(0.62f, 1.04f);
+            const vec2 p = p_mix(root, tip, sat(t * 0.95f + ran(0.0f, 0.03f)));
+            const float angle = UP - (float)side * (fir ? 1.10f : 0.92f) * ran(0.86f, 1.12f);
+            conifer_branch(p, angle, len, fir ? 0.85f : 0.65f, dark, light);
+        }
+    }
+    needles(root, tip, 0.015f, 0.9f, 300, dark, light);
+}
+
+typedef struct {
+    leaf_shape_t shape;
+    float len, aspect;
+    float gap;              // between two leaves on a twig
+    u32 dark, light;
+} leaves_t;
+
+// leaves alternate on both sides of a twig, 'depth' is 0 in the back and 1 in the front
+void leafy_twig(vec2 p, float angle, float len, float depth, const leaves_t* l) {
+    const vec3 wood = srgb_to_linear(0x40352A);
+    const float bend = ran(-0.5f, 0.5f);
+    const int num = 2 + (int)(len / l->gap);
+    brush.ao = mixf(0.45f, 1.0f, depth);
+    stroke(p, polar(p, angle, 0.4f * len), 0.0028f, 0.0018f, wood, wood);
+    for (int i = 0; i < num; i++) {
+        const float side = i == num - 1 ? 0.0f : ((i & 1) ? 1.0f : -1.0f);
+        const vec3 c = c_mul(vary(l->dark, l->light), mixf(0.55f, 1.05f, depth) * ran(0.75f, 1.2f));
+        // seen from the side, leaves are narrow
+        const float size = l->len * ran(0.70f, 1.12f), turned = ran(0.45f, 1.0f);
+        const float dir = angle + side * ran(0.6f, 1.15f);
+        if (l->shape == LEAF_MAPLE) {
+            // five lobes like the fingers of a hand
+            for (int k = -2; k <= 2; k++) {
+                const float lobe = size * (1.0f - 0.17f * (float)abs(k));
+                one_leaf(p, dir + 0.62f * turned * (float)k, lobe, 0.42f * lobe, LEAF_OVAL, c);
+            }
+        } else {
+            one_leaf(p, dir, size, size * l->aspect * turned, l->shape, c);
+        }
+        p = polar(p, angle, len / (float)num);
+        angle += bend / (float)num + ran(-0.07f, 0.07f);
+    }
+}
+
+// the end of a branch with twigs in a plane, like the ones of a beech
+void paint_leaves(const leaves_t* l) {
+    const vec3 wood = srgb_to_linear(0x40352A);
+    vec2 axis[13];
+    axis[0] = vec2(0.5f, 0.0f);
+    for (int i = 1; i < 13; i++) {
+        axis[i] = polar(axis[i - 1], UP + ran(-0.28f, 0.28f), 0.072f);
+        stroke(axis[i - 1], axis[i], 0.0075f - 0.0005f * (float)i, 0.007f - 0.0005f * (float)i, wood, wood);
+    }
+    static const int num_twigs[2] = { 13, 15 };
+    for (int layer = 0; layer < 2; layer++) {
+        const int num = num_twigs[layer];
+        for (int i = 0; i < num; i++) {
+            const float t = ((float)i + ran(0.0f, 1.0f)) / (float)num;
+            const vec2 p = axis[clampi((int)(t * 12.99f), 1, 12)];
+            const float side = ((i + layer) & 1) ? 1.0f : -1.0f;
+            const float len = 0.50f * powf(sat(1.04f - t), 0.38f) * ran(0.45f, 1.0f);
+            const float angle = UP - side * mixf(1.30f, 0.45f, t) * ran(0.65f, 1.2f);
+            leafy_twig(p, angle, len, (float)layer, l);
+            // twigs of twigs
+            for (int k = 0; k < 2 && len > 0.2f; k++) {
+                const float turn = ((k & 1) ? 1.0f : -1.0f) * ran(0.5f, 0.9f);
+                const vec2 q = polar(p, angle, len * ran(0.25f, 0.8f));
+                leafy_twig(q, angle + turn, len * ran(0.3f, 0.5f), (float)layer, l);
+            }
+        }
+    }
+}
+
+// needles in bunches at the ends of the twigs
+void paint_pine(void) {
+    const vec3 wood = srgb_to_linear(0x4F3E31), dark = srgb_to_linear(0x1C261D), light = srgb_to_linear(0x46533E);
+    for (int i = 0; i < 30; i++) {
+        const float t = step01(i, 30), side = (i & 1) ? 1.0f : -1.0f;
+        const vec2 p = vec2(0.5f, 0.05f + 0.62f * t);
+        const float angle = UP - side * mixf(1.25f, 0.15f, t) * ran(0.6f, 1.2f), len = mixf(0.36f, 0.22f, t);
+        const vec2 q = polar(p, angle, len * ran(0.55f, 1.05f));
+        const float shade = ran(0.55f, 1.1f);
+        stroke(vec2(0.5f, 0.0f), p, 0.008f, 0.004f, wood, wood);
+        stroke(p, q, 0.004f, 0.002f, wood, wood);
+        brush.ao = mixf(0.4f, 1.0f, sat((shade - 0.55f) / 0.4f));
+        needles(p_mix(p, q, 0.45f), q, 0.062f, 0.85f, 120, c_mul(dark, shade), c_mul(light, shade));
+        needles(p_mix(p, q, 0.85f), q, 0.070f, 0.45f, 60, c_mul(dark, shade), c_mul(light, shade));
+    }
+}
+
+void paint_rowan(void) {
+    paint_leaves(&(leaves_t){ LEAF_OVAL, 0.042f, 0.36f, 0.010f, 0x2E351F, 0x4C5130 });
+    for (int k = 0; k < 5; k++) {
+        const vec2 c = vec2(ran(0.25f, 0.75f), ran(0.3f, 0.8f));
+        for (int i = 0; i < 30; i++) {
+            const vec2 p = polar(c, ran(0.0f, 6.28f), ran(0.0f, 0.034f));
+            const vec3 red = vary(0x7E2414, 0xA83C1E);
+            stroke(p, p, 0.0048f, 0.0048f, red, red);
+        }
+    }
+}
+
+void paint_apple(void) {
+    paint_leaves(&(leaves_t){ LEAF_OVAL, 0.056f, 0.58f, 0.019f, 0x313721, 0x515436 });
+    for (int i = 0; i < 6; i++) {
+        const vec2 p = vec2(ran(0.25f, 0.75f), ran(0.25f, 0.8f));
+        const vec3 c = vary(0x8C3A22, 0x9C8A40);
+        stroke(p, p, 0.019f, 0.019f, c, c);
+    }
+}
+
+// The end is a cone: small scales like roof tiles, the lowest ones are drawn first.
+void hop_cone(vec2 p, float angle, float len) {
+    const float shade = ran(0.75f, 1.1f);
+    for (int i = 0; i < 6; i++) {
+        const float t = 1.0f - step01(i, 6), wide = 0.30f * len * sinf(PI * mixf(0.25f, 0.92f, t));
+        for (int k = -1; k <= 1; k++) {
+            const vec2 q = polar(polar(p, angle, 0.72f * t * len), angle + 0.5f * PI, (float)k * 0.6f * wide);
+            const vec3 c = c_mul(vary(0x5C6640, 0x7E8458), shade * (k == 0 ? 1.0f : 0.82f));
+            one_leaf(q, angle + 0.35f * (float)k, 0.38f * len, 1.5f * wide, LEAF_OVAL, c);
+        }
+    }
+}
+
+void paint_hop(void) {
+    paint_leaves(&(leaves_t){ LEAF_MAPLE, 0.135f, 0.0f, 0.070f, 0x28301B, 0x444C29 });
+    brush.ao = 1.0f;
+    for (int i = 0; i < 11; i++) {
+        const vec2 c = vec2(ran(0.22f, 0.78f), ran(0.28f, 0.84f));
+        const int num = 2 + (int)ran(0.0f, 2.99f);
+        for (int k = 0; k < num; k++) {
+            hop_cone(polar(c, ran(0.0f, 6.28f), ran(0.03f, 0.075f)), UP + ran(-0.5f, 0.5f), ran(0.052f, 0.070f));
+        }
+    }
+}
+
+void paint_fern(void) {
+    // the fronds in the back are painted first
+    for (int f = 0; f < 9; f++) {
+        const float front = step01(f, 9);
+        const float lean = ((float)((f * 4) % 9) - 4.0f) * 0.24f + ran(-0.08f, 0.08f);
+        vec2 p = vec2(0.5f + 0.04f * lean, 0.0f);
+        float a = UP - 0.35f * lean;
+        const int num = 44;
+        const float len = (0.92f - 0.16f * fabsf(lean)) * ran(0.78f, 1.0f);
+        const vec3 color = c_mul(vary(0x242D1B, 0x3F482C), mixf(0.45f, 1.1f, front));
+        brush.ao = mixf(0.35f, 1.0f, front);
+        for (int i = 0; i < num; i++) {
+            const float t = step01(i, num);
+            const vec2 q = polar(p, a, len / (float)num);
+            stroke(p, q, 0.0035f, 0.0025f, color, color);
+            const float l = 0.15f * sinf(PI * powf(sat(t * 0.90f + 0.09f), 0.65f));
+            for (int side = -1; side <= 1 && t > 0.12f; side += 2) {
+                const float dir = a + (float)side * ran(1.10f, 1.25f);
+                one_leaf(p, dir, l, 0.016f, LEAF_OAK, c_mul(color, side < 0 ? 0.85f : 1.05f));
+            }
+            p = q;
+            a -= lean * 0.052f;
+        }
+    }
+}
+
+void one_blade(float x, float lean, float len, float width, vec3 color) {
+    vec2 p = vec2(x, 0.0f);
+    float a = UP - lean * 0.4f;
+    const int num = 8;
+    tilt_brush(0.8f);
+    for (int i = 0; i < num; i++) {
+        const float t = (float)i / num;
+        const vec2 q = polar(p, a, len / (float)num);
+        const float w0 = width * (1.0f - t * 0.9f), w1 = width * (1.0f - (t + 1.0f / num) * 0.9f);
+        stroke(p, q, w0, w1, c_mul(color, 0.45f + 0.6f * t), c_mul(color, 0.45f + 0.6f * (t + 0.125f)));
+        p = q;
+        a -= lean * 0.22f;
+    }
+}
+
+void paint_grass(int num, float min_len, float width, float dry, u32 dark, u32 light) {
+    for (int i = 0; i < num; i++) {
+        const float x = ran(0.12f, 0.88f);
+        // the first ones are behind the others
+        brush.ao = mixf(0.45f, 1.0f, step01(i, num));
+        const vec3 color = ran(0.0f, 1.0f) < dry ? vary(0x5C4F36, 0x887A58) : vary(dark, light);
+        one_blade(x, (x - 0.5f) * 1.2f + ran(-0.7f, 0.7f), ran(min_len, 0.95f), width * ran(0.7f, 1.2f), color);
+    }
+}
+
+// Only one species grows in each cell. The cards stand upright, so the flowers are seen from the side.
+void flower_grass(int num) {
+    paint_grass(num, 0.25f, 0.005f, 0.3f, 0x2A331E, 0x4C5134);
+    brush.ao = 1.0f;
+}
+
+// Returns the position at 't', the stem starts near the middle of the lower edge and is a bit bent.
+vec2 stem_point(vec2 top, float t) {
+    const float x0 = mixf(top.x, 0.5f, 0.45f);
+    return vec2(mixf(x0, top.x, t * t), top.y * t);
+}
+
+void stem(vec2 top, float radius, u32 tint) {
+    enum { NUM = 8 };
+    const vec3 c = srgb_to_linear(tint);
+    for (int i = 0; i < NUM; i++) {
+        stroke(stem_point(top, (float)i / NUM), stem_point(top, (float)(i + 1) / NUM), radius, 0.9f * radius, c, c);
+    }
+}
+
+// Wig knapweed (Centaurea pseudophrygia): purple, the brown fringes below the petals look like a wig.
+void knapweed_head(vec2 p, float size) {
+    for (int i = 0; i < 26; i++) {
+        const float a = UP + ran(-1.45f, 1.45f), len = size * (0.85f + 0.55f * fabsf(a - UP)) * ran(0.75f, 1.1f);
+        const vec3 c = vary(0x6A2468, 0xA84C98);
+        stroke(polar(p, a, 0.3f * size), polar(p, a, len), 0.0030f, 0.0026f, c, c);
+    }
+    const vec2 cup = vec2(p.x, p.y - 0.25f * size);
+    stroke(cup, p, 0.40f * size, 0.34f * size, srgb_to_linear(0x3A2A1C), srgb_to_linear(0x4C3824));
+    for (int i = 0; i < 22; i++) {
+        const float a = ran(0.0f, 6.28f);
+        const vec3 c = vary(0x4A3420, 0x7A5C3A);
+        stroke(polar(cup, a, 0.25f * size), polar(cup, a, 0.56f * size), 0.0016f, 0.0010f, c, c);
+    }
+}
+
+void paint_knapweed(void) {
+    flower_grass(60);
+    for (int i = 0; i < 7; i++) {
+        const vec2 top = vec2(0.14f + 0.72f * step01(i, 7) + ran(-0.04f, 0.04f), ran(0.60f, 0.92f));
+        stem(top, 0.0042f, 0x4A5230);
+        for (int k = 0; k < 5; k++) {
+            const float side = (k & 1) ? 1.0f : -1.0f;
+            one_leaf(stem_point(top, 0.15f + 0.15f * (float)k), UP - side * ran(0.5f, 1.0f), 0.11f - 0.012f * (float)k,
+                0.026f, LEAF_OVAL, vary(0x333D22, 0x4E5632));
+        }
+        if (i & 1) {
+            // a second head on a side branch
+            const vec2 from = stem_point(top, 0.68f), to = polar(from, UP - ran(-0.7f, 0.7f), 0.16f);
+            stroke(from, to, 0.0034f, 0.0030f, srgb_to_linear(0x4A5230), srgb_to_linear(0x4A5230));
+            knapweed_head(to, 0.034f);
+        }
+        knapweed_head(top, ran(0.040f, 0.048f));
+    }
+}
+
+// Harebell (Campanula rotundifolia): the bells hang from very thin stems.
+void paint_harebell(void) {
+    flower_grass(70);
+    for (int i = 0; i < 10; i++) {
+        const vec2 top = vec2(ran(0.12f, 0.88f), ran(0.55f, 0.94f));
+        stem(top, 0.0024f, 0x58603C);
+        const int num = 2 + ran_int(3);
+        for (int k = 0; k < num; k++) {
+            const float side = ((k + i) & 1) ? 1.0f : -1.0f;
+            const vec2 from = stem_point(top, 1.0f - 0.11f * (float)k), p = polar(from, UP - side * 1.2f, 0.028f);
+            stroke(from, p, 0.0018f, 0.0018f, srgb_to_linear(0x58603C), srgb_to_linear(0x58603C));
+            const float len = ran(0.044f, 0.056f), down = -UP + side * ran(0.0f, 0.5f);
+            const vec3 c = vary(0x34349C, 0x5C58C4);
+            for (int j = -2; j <= 2; j++) {
+                // the tips are bent to the outside
+                const vec2 mid = polar(p, down + 0.20f * (float)j, 0.72f * len);
+                stroke(p, mid, 0.0050f, 0.0062f, c_mul(c, 0.75f), c);
+                stroke(mid, polar(mid, down + 0.42f * (float)j, 0.30f * len), 0.0052f, 0.0014f, c, c_mul(c, 1.10f));
+            }
+        }
+    }
+}
+
+// Yarrow (Achillea millefolium): many small flowers in a flat umbel.
+void paint_yarrow(void) {
+    flower_grass(60);
+    for (int i = 0; i < 7; i++) {
+        const vec2 top = vec2(0.15f + 0.70f * step01(i, 7) + ran(-0.04f, 0.04f), ran(0.55f, 0.90f));
+        const float size = ran(0.055f, 0.080f);
+        const vec3 green = srgb_to_linear(0x4E583A);
+        stem(top, 0.0040f, 0x4E583A);
+        for (int k = 0; k < 6; k++) {
+            // the leaves are like feathers
+            const float a = UP + ((k & 1) ? 0.8f : -0.8f) * ran(0.7f, 1.2f), len = 0.11f - 0.010f * (float)k;
+            const vec2 p = stem_point(top, 0.08f + 0.13f * (float)k);
+            needles(p, polar(p, a, len), 0.016f, 1.0f, 46, srgb_to_linear(0x343F26), srgb_to_linear(0x525E3C));
+        }
+        for (int k = 0; k < 46; k++) {
+            const float u = ran(-1.0f, 1.0f);
+            const vec2 p = vec2(top.x + u * size, top.y + 0.022f * (1.0f - u * u) + ran(-0.008f, 0.010f));
+            if (k < 12) {
+                stroke(vec2(top.x, top.y - 0.045f), p, 0.0020f, 0.0016f, green, green);
+            }
+            const vec3 c = c_mul(vary(0xB4AEA2, 0xD8D4C8), ran(0.75f, 1.05f));
+            stroke(p, p, 0.0066f, 0.0066f, c, c);
+        }
+    }
+}
+
+// European goldenrod (Solidago virgaurea), the ones from America are much higher.
+void paint_goldenrod(void) {
+    flower_grass(90);
+    for (int i = 0; i < 4; i++) {
+        const vec2 top = vec2(0.20f + 0.60f * step01(i, 4) + ran(-0.07f, 0.07f), ran(0.55f, 0.94f));
+        stem(top, 0.0042f, 0x54432C);
+        for (int k = 0; k < 7; k++) {
+            const float side = (k & 1) ? 1.0f : -1.0f;
+            one_leaf(stem_point(top, 0.08f + 0.075f * (float)k), UP - side * ran(0.7f, 1.2f), 0.115f - 0.009f * (float)k,
+                0.034f, LEAF_OVAL, vary(0x2E3A20, 0x4A5430));
+        }
+        for (int k = 0; k < 26; k++) {
+            const float t = ran(0.0f, 1.0f), wide = mixf(0.036f, 0.010f, t);
+            const vec2 p = stem_point(top, mixf(0.60f, 1.0f, t));
+            const vec2 q = vec2(p.x + ran(-wide, wide), p.y + ran(0.0f, 0.02f));
+            // some are still closed or already withered
+            const vec3 c = k % 3 == 0 ? vary(0x5A5430, 0x74623A) : vary(0x8C6E1E, 0xB4943A);
+            for (int j = 0; j < 3; j++) {
+                const float a = 1.05f * (float)j + (float)k;
+                stroke(polar(q, a, -0.0085f), polar(q, a, 0.0085f), 0.0022f, 0.0022f, c, c);
+            }
+        }
+    }
+}
+
+// The flowers of early summer: 0 ox-eye daisy, 1 buttercup, 2 poppy, 3 red campion, 4 marsh marigold (round leaves, by the water), 5 forget-me-not.
+void paint_meadow(int kind) {
+    static const struct { int stems, petals; float size, wide, low; u32 a, b, eye, green; } M[6] = {
+        { 8, 15, 0.062f, 0.0062f, 0.55f, 0xCFCBC0, 0xF2EFE6, 0xC79A1E, 0x46502C },
+        { 13, 5, 0.030f, 0.0110f, 0.45f, 0xC79A12, 0xE8C428, 0xB48A18, 0x414E28 },
+        { 6, 4, 0.052f, 0.0260f, 0.55f, 0x9C1C10, 0xD03A1C, 0x1C1814, 0x4A5438 },
+        { 9, 5, 0.034f, 0.0100f, 0.50f, 0xA83A6C, 0xD868A0, 0xE0B0C8, 0x44502E },
+        { 9, 6, 0.040f, 0.0150f, 0.30f, 0xCC9A10, 0xF0C020, 0xB08C18, 0x2C4420 },
+        { 15, 5, 0.017f, 0.0070f, 0.35f, 0x5078C0, 0x88ACE4, 0xD8B040, 0x44542E } };
+    if (kind == 4) { for (int i = 0; i < 26; i++) { const vec2 p = vec2(ran(0.15f, 0.85f), ran(0.02f, 0.32f)); brush.ao = 0.5f + 0.5f * step01(i, 26); one_leaf(p, UP + ran(-1.0f, 1.0f), ran(0.10f, 0.17f), ran(0.055f, 0.08f), LEAF_HEART, vary(0x27401C, 0x4A6A2C)); } brush.ao = 1.0f; }
+    else flower_grass(kind == 5 ? 40 : 60);
+    for (int i = 0; i < M[kind].stems; i++) {
+        const vec2 top = vec2(0.12f + 0.76f * step01(i, M[kind].stems) + ran(-0.05f, 0.05f), ran(M[kind].low, kind == 4 ? 0.62f : 0.93f)); stem(top, 0.0030f, M[kind].green);
+        if (kind != 4) for (int k = 0; k < 4; k++) one_leaf(stem_point(top, 0.10f + 0.16f * (float)k), UP - ((k + i) & 1 ? 1.0f : -1.0f) * ran(0.5f, 1.1f), 0.085f - 0.010f * (float)k, 0.016f, LEAF_OVAL, vary(0x333F20, 0x505E32));
+        const int heads = kind == 5 ? 5 : kind == 3 ? 2 : 1;
+        for (int h = 0; h < heads; h++) {
+            const vec2 c = h ? polar(top, UP + ran(-1.6f, 1.6f), ran(0.03f, 0.075f)) : top; const float R = M[kind].size * ran(0.80f, 1.12f), flat = ran(0.45f, 0.95f), turn = ran(0.0f, 6.28f);
+            if (h) stroke(polar(top, -UP, 0.05f), c, 0.0018f, 0.0018f, srgb_to_linear(M[kind].green), srgb_to_linear(M[kind].green));
+            for (int j = 0; j < M[kind].petals; j++) { const float a = turn + 6.2831853f * (float)j / (float)M[kind].petals; const vec3 q = vary(M[kind].a, M[kind].b); const vec2 e = vec2(c.x + R * cosf(a), c.y + R * flat * sinf(a)), m = vec2(c.x + 0.35f * R * cosf(a), c.y + 0.35f * R * flat * sinf(a)); stroke(m, e, M[kind].wide * 0.75f, M[kind].wide, c_mul(q, 0.78f), q); }
+            const vec3 y = vary(M[kind].eye, M[kind].eye); stroke(c, vec2(c.x, c.y + 0.0015f), 0.26f * R, 0.24f * R, c_mul(y, 0.8f), y);
+        }
+    }
+}
+
+void paint_grain(bool oats) {
+    for (int i = 0; i < 44; i++) {
+        const float x = ran(0.08f, 0.92f), top = ran(0.62f, 0.86f), lean = ran(-0.07f, 0.07f);
+        const vec3 c =
+            c_mul(oats ? vary(0x5E5238, 0x7A6C4C) : vary(0x745934, 0x95784C), mixf(0.30f, 0.62f, step01(i, 44)));
+        const vec2 p = vec2(x + lean, top);
+        tilt_brush(0.5f);
+        brush.ao = mixf(0.45f, 1.0f, step01(i, 44));
+        stroke(vec2(x, 0.0f), p, 0.0042f, 0.003f, c_mul(c, 0.55f), c);
+        if (oats) {
+            // loose, hanging
+            for (int k = 0; k < 9; k++) {
+                const vec2 b = vec2(p.x, p.y - 0.022f * (float)k + 0.1f);
+                const vec2 e = polar(b, (k & 1) ? -0.35f : PI + 0.35f, ran(0.02f, 0.05f));
+                stroke(b, e, 0.0018f, 0.0018f, c, c);
+                one_leaf(e, -UP + ran(-0.3f, 0.3f), 0.030f, 0.013f, LEAF_OVAL, c);
+            }
+        } else {
+            const float a = UP - lean * 6.0f;
+            for (int k = 0; k < 11; k++) {
+                const vec2 b = polar(p, a, 0.0105f * (float)k);
+                one_leaf(b, a + ((k & 1) ? 0.45f : -0.45f), 0.026f, 0.013f, LEAF_OVAL, c);
+                stroke(b, polar(b, a + ((k & 1) ? 0.22f : -0.22f), 0.055f), 0.0013f, 0.0008f, c, c);
+            }
+        }
+    }
+}
+
+void paint_blueberry(void) {
+    const vec3 twig = srgb_to_linear(0x4C5B34);
+    for (int i = 0; i < 16; i++) {
+        stroke(vec2(ran(0.4f, 0.6f), 0.0f), vec2(ran(0.1f, 0.9f), ran(0.4f, 0.85f)), 0.004f, 0.002f, twig, twig);
+    }
+    for (int i = 0; i < 460; i++) {
+        const float t = step01(i, 460);
+        const vec2 p = vec2(ran(0.08f, 0.92f), ran(0.08f, 0.88f) * (1.0f - 0.3f * ran(0.0f, 1.0f)));
+        brush.ao = mixf(0.4f, 1.0f, t);
+        one_leaf(
+            p, ran(0.0f, PI), ran(0.035f, 0.055f), 0.028f, LEAF_OVAL,
+            c_mul(vary(0x232A1D, 0x3B402A), mixf(0.5f, 1.1f, t))
+        );
+    }
+}
+
+void branch(vec2 p, float a, float len, float r, int depth) {
+    const vec3 c = vary(0x5E5548, 0x8A8070);
+    const vec2 q = polar(p, a, len);
+    stroke(p, q, r, r * 0.65f, c, c);
+    if (depth > 0) {
+        for (int i = 0; i < 3; i++) {
+            branch(p_mix(p, q, ran(0.45f, 1.0f)), a + ran(-0.8f, 0.8f), len * ran(0.45f, 0.7f), r * 0.6f, depth - 1);
+        }
+    }
+}
+
+// Flax (Linum usitatissimum): thin stems close together, all as high, and on top flowers of five round petals that last a morning
+void paint_flax(void) {
+    for (int i = 0; i < 46; i++) {
+        const vec2 top = vec2(ran(0.08f, 0.92f), ran(0.62f, 0.90f)); stem(top, 0.0028f, 0x5C6B45);
+        for (int k = 0; k < 7; k++) { const vec2 p = stem_point(top, 0.18f + 0.11f * (float)k); const float a = UP + ((k & 1) ? 1.0f : -1.0f) * ran(0.35f, 0.75f); stroke(p, polar(p, a, 0.042f), 0.0032f, 0.0010f, srgb_to_linear(0x55663F), srgb_to_linear(0x6E8056)); }
+        if (i % 3 == 2) { stroke(top, polar(top, UP, 0.018f), 0.0050f, 0.0050f, srgb_to_linear(0x7A8252), srgb_to_linear(0x8A8A58)); continue; }      // (a seed head)
+        const vec3 c = vary(0x5A70C8, 0x8FA4EC); for (int j = 0; j < 5; j++) { const float a = 1.2566f * (float)j + 0.3f * (float)i; const vec2 q = polar(top, a, 0.015f); stroke(top, q, 0.0060f, 0.0125f, c_mul(c, 0.80f), c); } stroke(top, polar(top, UP, 0.002f), 0.0040f, 0.0040f, srgb_to_linear(0xD8DCC0), srgb_to_linear(0xD8DCC0));
+    }
+}
+void paint_cell(Spray cell) {
+    switch (cell) {
+        case SPRAY_SPRUCE: paint_conifer(false); break;
+        case SPRAY_FIR: paint_conifer(true); break;
+        case SPRAY_BEECH: paint_leaves(&(leaves_t){ LEAF_OVAL, 0.058f, 0.62f, 0.019f, 0x2C331D, 0x494F2C }); break;
+        case SPRAY_OAK: paint_leaves(&(leaves_t){ LEAF_OAK, 0.074f, 0.62f, 0.023f, 0x2C311D, 0x474B2C }); break;
+        case SPRAY_LINDEN: paint_leaves(&(leaves_t){ LEAF_HEART, 0.062f, 0.92f, 0.024f, 0x384125, 0x5A623A }); break;
+        case SPRAY_ROWAN: paint_rowan(); break;
+        case SPRAY_APPLE: paint_apple(); break;
+        case SPRAY_HAZEL: paint_leaves(&(leaves_t){ LEAF_HEART, 0.076f, 0.85f, 0.028f, 0x333A21, 0x525632 }); break;
+        case SPRAY_FERN: paint_fern(); break;
+        case SPRAY_GRASS: paint_grass(150, 0.30f, 0.0048f, 0.38f, 0x28301C, 0x4E5233); break;
+        case SPRAY_KNAPWEED: paint_knapweed(); break;
+        case SPRAY_HAREBELL: paint_harebell(); break;
+        case SPRAY_YARROW: paint_yarrow(); break;
+        case SPRAY_GOLDENROD: paint_goldenrod(); break;
+        case SPRAY_IVY: paint_leaves(&(leaves_t){ LEAF_MAPLE, 0.150f, 0.0f, 0.105f, 0x1E2A1A, 0x42522F }); break;      // (a hand's width on a card of 40 cm: smaller ones were a green blur from a step away)
+        case SPRAY_DAISY: paint_meadow(0); break;
+        case SPRAY_BUTTERCUP: paint_meadow(1); break;
+        case SPRAY_POPPY: paint_meadow(2); break;
+        case SPRAY_CAMPION: paint_meadow(3); break;
+        case SPRAY_MARIGOLD: paint_meadow(4); break;
+        case SPRAY_FORGET: paint_meadow(5); break;
+        case SPRAY_FLAX: paint_flax(); break;
+        case SPRAY_RYE: paint_grain(false); break;
+        case SPRAY_OATS: paint_grain(true); break;
+        case SPRAY_BLUEBERRY: paint_blueberry(); break;
+        case SPRAY_SEDGE: paint_grass(110, 0.5f, 0.0055f, 0.30f, 0x28311F, 0x48512F); break;
+        case SPRAY_DEAD: branch(vec2(0.5f, 0.0f), UP, 0.45f, 0.012f, 4); break;
+        case SPRAY_MAPLE: paint_leaves(&(leaves_t){ LEAF_MAPLE, 0.078f, 0.0f, 0.032f, 0x2B321E, 0x464B2D }); break;
+        case SPRAY_BIRCH: paint_leaves(&(leaves_t){ LEAF_HEART, 0.034f, 0.74f, 0.012f, 0x323820, 0x535735 }); break;
+        case SPRAY_PINE: paint_pine(); break;
+        case SPRAY_ALDER: paint_leaves(&(leaves_t){ LEAF_HEART, 0.054f, 0.90f, 0.021f, 0x262D1C, 0x3F4529 }); break;
+        case SPRAY_WILLOW: paint_leaves(&(leaves_t){ LEAF_OVAL, 0.066f, 0.20f, 0.011f, 0x393E2C, 0x636449 }); break;
+        case SPRAY_SALLOW: paint_leaves(&(leaves_t){ LEAF_OVAL, 0.060f, 0.52f, 0.021f, 0x343A27, 0x595B3F }); break;
+        case SPRAY_ASPEN: paint_leaves(&(leaves_t){ LEAF_HEART, 0.040f, 1.00f, 0.017f, 0x333A28, 0x565A3D }); break;
+        case SPRAY_HOP: paint_hop(); break;
+        case SPRAY_THORN: paint_leaves(&(leaves_t){ LEAF_OVAL, 0.046f, 0.60f, 0.017f, 0x30341F, 0x4D5033 }); break;
+        default: break;
+    }
+}
+
+
+// one spray, CELL x CELL dabs, its root in the middle of the lower edge (row 0 is the lowest). The caller frees it
+[[export]] Dab *spray_paint(Spray cell) {
+    canvas = calloc(CELL * CELL, sizeof(Dab)); for (int i : 0..CELL * CELL) canvas[i] = Dab(0.06f, 0.09f, 0.03f, 0, 0, 0, 0.7f);
+    u32 x = (u32)cell + 500u; x ^= x >> 16; x *= 0x7FEB352Du; x ^= x >> 15; x *= 0x846CA68Bu; x ^= x >> 16; state = x ? x : 1; brush.tilt = vec2(0, 0); brush.ao = 1; paint_cell(cell); return canvas;
+}

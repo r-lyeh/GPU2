@@ -1,0 +1,32 @@
+// core/roof: the skin of a roof laid as roofers lay it, in courses from the eave up, each over the next: the lower edges stand off, no two pieces are as long or as grey, some have slipped. Thatch is laid the same way in
+// thick coats, and hangs over the eave in tufts.
+#import "core/kit"
+#import "core/material"
+// one slope: a, b its eave (left to right, seen from outside), c, d its ridge. sag: how far its middle has sunk (m)
+[[export]] void slope(Kit *k, const char *m, vec3 a, vec3 b, vec3 c, vec3 d, float sag, u32 q) {
+    Material *mt = material(m); bool straw = mt.pattern == HAY, fine = k.has(.3f); vec3 n = (b - a).cross((c + d) * .5f - (a + b) * .5f).norm(); float W = (b - a).len(), H = ((c + d) * .5f - (a + b) * .5f).len(), step = straw ? 1.25f : .40f; int rows = fine ? (int)(H / step + .5f) : (int)(H / 2.2f + .5f); if (rows < 1) rows = 1;
+    vec3 P(vec3 a, vec3 b, vec3 c, vec3 d, float u, float v, float sag) { float s = 2 * u - 1; vec3 p = (a + (b - a) * u).mix(d + (c - d) * u, v); p.y -= sag * (1 - s * s) * (.45f + .55f * v); return p; }
+    for (int r : 0..rows) { u32 s = key(q, (u32)r); float v0 = (float)r / rows, v1 = (float)(r + 1) / rows, w = W * (1 - v0) + (c - d).len() * v0, high = fine ? (straw ? .036f : .050f) : .02f; int n_ = fine ? (int)(w / (straw ? .75f : .52f) + .5f) : (int)(w / 2.2f + 1); if (n_ < 1) n_ = 1;
+        float at[80]; if (n_ > 78) n_ = 78; at[0] = 0; at[n_] = 1; for (int i : 1..n_..1) at[i] = ((float)i + .55f * (rnd(s, (u32)i) - .5f)) / n_;
+        for (int i : 0..n_) { u32 e = key(s, 100 + (u32)i); float u0 = at[i], u1 = at[i + 1], low = fine && r > 0 ? between(e, 1, -.01f, .06f) : fine ? between(e, 1, -.01f, .035f) : 0, h = high * between(e, 2, .65f, 1.35f), up = 0; if (fine && !straw && rnd(e, 3) < .025f) { low += .13f; h += .02f; } float vl = v0 - low / H;
+            vec3 A = P(a, b, c, d, u0, vl, sag) + n * h, B = P(a, b, c, d, u1, vl, sag) + n * (h * between(e, 4, .8f, 1.2f)), C = P(a, b, c, d, u1, v1, sag) + n * up, D = P(a, b, c, d, u0, v1, sag) + n * up, A0 = P(a, b, c, d, u0, vl, sag) - n * .02f, B0 = P(a, b, c, d, u1, vl, sag) - n * .02f; vec3 nn = ((B - A).cross(D - A)).norm(); float y1 = (float)(rows - r) * step, y0 = y1 - step; if (!fine) { y1 = H * (1 - v0); y0 = H * (1 - v1); } int from = k.count(m); float off = straw ? between(e, 5, 0, 1) : 0;
+            u32 v = k.vtx(m, Vtx(A, nn, vec2(u0 * W + off, y1 - .004f), 0)); k.vtx(m, Vtx(B, nn, vec2(u1 * W + off, y1 - .004f), 0)); k.vtx(m, Vtx(C, nn, vec2(u1 * W + off, y0 + .004f), 0)); k.vtx(m, Vtx(D, nn, vec2(u0 * W + off, y0 + .004f), 0)); k.tri(m, v, v + 1, v + 2); k.tri(m, v, v + 2, v + 3);
+            if (fine) { vec3 f = (nn * (straw ? 2.2f : .35f) + (a - d).norm()).norm();      // (straw has no edge that stands in its own shade)
+                v = k.vtx(m, Vtx(A0, f, vec2(u0 * W, .02f), 0)); k.vtx(m, Vtx(B0, f, vec2(u1 * W, .02f), 0)); k.vtx(m, Vtx(B, f, vec2(u1 * W, .06f), 0)); k.vtx(m, Vtx(A, f, vec2(u0 * W, .06f), 0)); k.tri(m, v, v + 1, v + 2); k.tri(m, v, v + 2, v + 3); }
+            float t = straw ? between(e, 6, .94f, 1.06f) : between(e, 6, .80f, 1.20f); Mesh *me = NULL; for (Mesh *z : k.mesh) if (!strcmp(z.mat, m)) me = z;
+            for (int j : from..k.count(m)..1) { Vtx *x = &me.v[j]; vec3 p = straw || !fine ? x.p : (A + B) * .5f; float moss = smooth(.54f, .80f, noise(vec3(p.x * 1.1f + 40, p.y * 1.3f + 7, p.z * 1.1f + 40), q) + .10f * (1 - v0)); x.dye = (mt.rgb * t).mix(straw ? vec3(.090f, .105f, .045f) : vec3(.092f, .112f, .048f), (straw ? .75f : .65f) * moss); } }
+    }
+    if (!straw || !fine) return;
+    int tufts = (int)(W * 9); for (int i : 0..tufts) { u32 e = key(q, 9000 + (u32)i); float u = ((float)i + rnd(e, 1)) / tufts; vec3 p = P(a, b, c, d, u, between(e, 2, .0f, .03f), sag) + n * between(e, 3, -.12f, .07f), x = (b - a).norm() * between(e, 4, .025f, .06f), t = p + (a - d).norm() * between(e, 5, .06f, .20f) + vec3(0, -between(e, 6, .02f, .09f), 0); int from = k.count(m); u32 v = k.vtx(m, Vtx(p - x, n, vec2(u * W, 0), 0)); k.vtx(m, Vtx(p + x, n, vec2(u * W + .05f, 0), 0)); k.vtx(m, Vtx(t, n, vec2(u * W, .2f), 0)); k.tri(m, v, v + 2, v + 1); k.tri(m, v, v + 1, v + 2); k.dye(m, from, mt.rgb * between(e, 7, .7f, 1.5f)); }
+}
+// what closes it along the top, from a to b: stones set in lime over slates, a roll of straw held down with crossed rods over thatch
+[[export]] void ridge(Kit *k, const char *m, vec3 a, vec3 b, float sag, u32 q) {
+    bool straw = material(m).pattern == HAY; if (!k.has(.3f)) return; float L = (b - a).len(); vec3 d = (b - a) * (1 / L), z = d.cross(vec3(0, 1, 0)).norm(); float yaw = atan2f(-d.z, d.x); int n = (int)(L / (straw ? .7f : .46f) + .5f); vec3 p(float u, vec3 a, vec3 b, float sag) { float s = 2 * u - 1; vec3 r = a.mix(b, u); r.y -= sag * (1 - s * s); return r; }
+    if (straw) { Ring g[40]; if (n > 39) n = 39; for (int i : 0..=n) g[i] = Ring(p((float)i / n, a, b, sag) + vec3(0, .02f, 0), .19f * between(q, (u32)i, .85f, 1.15f), 0); k.tube(m, g, n + 1, 7, true); for (int i : 0..n * 2) for (int s : 0..2) { vec3 c = p(((float)i + .5f) / (n * 2), a, b, sag), o = z * (s ? 1 : -1); Ring r[2] = {Ring(c + d * (i & 1 ? .16f : -.16f) + o * .06f + vec3(0, .20f, 0), .014f, 0), Ring(c + d * (i & 1 ? -.16f : .16f) + o * .30f + vec3(0, -.12f, 0), .014f, 0)}; k.tube("wood/pale", r, 2, 3); } return; }
+    for (int i : 0..n) { u32 e = key(q, 400 + (u32)i); vec3 c = p(((float)i + .5f) / n, a, b, sag); float h = between(e, 1, .10f, .15f), y = c.y - .06f + .02f * rnd(e, 2); int from[3]; k.box("house/step", c.x, c.z, L / n - .015f, between(e, 3, .27f, .33f), h, y, yaw + .05f * (rnd(e, 4) - .5f), .035f); (void)from; }
+}
+// a pointed roof on a round tower: pr is its outline (radius, height over y), from the eave up
+[[export]] void spire(Kit *k, const char *m, vec2 *pr, int n, float x, float y, float z, int sides, u32 q) {
+    for (int e : 0..n - 1) for (int s : 0..sides) { float a = 2 * PI * s / sides, b = 2 * PI * (s + 1) / sides; vec3 P(float a, vec2 p, float x, float y, float z) { return vec3(x + cosf(a) * p.x, y + p.y, z + sinf(a) * p.x); }
+        slope(k, m, P(b, pr[e], x, y, z), P(a, pr[e], x, y, z), P(a, pr[e + 1], x, y, z), P(b, pr[e + 1], x, y, z), 0, key(q, (u32)(e * 64 + s))); }
+}

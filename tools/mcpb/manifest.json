@@ -1,0 +1,37 @@
+{
+  "manifest_version": "0.3",
+  "name": "gpu2",
+  "display_name": "gpu2",
+  "version": "1.0.0",
+  "description": "Claude looks at the gpu2 world on your computer: pictures of any place, hour and weather, timings, builds.",
+  "long_description": "A bridge to your own copy of gpu2, which has to be on this computer already: this extension holds no program, it starts yours with --mcp. No window opens; pictures are rendered apart by the real GPU. Rebuild gpu2 as often as you like, the extension stays as it is.\n\nTry: \"show me the beach at sunset in a storm\", \"what am I looking at in my gpu2 window?\", \"how many ms does the forest take?\"",
+  "author": { "name": "r-lyeh" },
+  "icon": "icon.png",
+  "server": {
+    "type": "binary",
+    "entry_point": "readme.txt",
+    "mcp_config": { "command": "${user_config.program}", "args": ["--mcp"], "env": {} }
+  },
+  "user_config": {
+    "program": {
+      "type": "file",
+      "title": "The gpu2 program",
+      "description": "gpu2.exe on Windows, gpu2 on macOS, in the folder where you built it (assets, src and tools beside it).",
+      "default": "C:\\prj\\gpu2\\gpu2.exe",
+      "required": true
+    }
+  },
+  "tools": [
+    { "name": "see", "description": "A picture of the world from a place or a camera, at an hour, in a weather" },
+    { "name": "live", "description": "What you see in your own gpu2 window right now; it only looks" },
+    { "name": "measure", "description": "How long the GPU takes for a view" },
+    { "name": "run", "description": "Runs lines of the ticket language and gives back the log and the pictures" },
+    { "name": "job", "description": "Asks for a job that was not finished yet, or takes it back" },
+    { "name": "build", "description": "Builds gpu2 from its sources and starts the renderer again" },
+    { "name": "places", "description": "The named places and their cameras" },
+    { "name": "state", "description": "Is the renderer there, what is it doing" },
+    { "name": "help", "description": "The commands of the ticket language" }
+  ],
+  "compatibility": { "platforms": ["win32", "darwin"] },
+  "keywords": ["renderer", "graphics", "gpu"]
+}

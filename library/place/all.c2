@@ -1,0 +1,11 @@
+// place/all: every place's recipes at once
+#import "place/windmill"
+#import "place/burner"
+#import "place/roman"
+#import "place/stone"
+#import "place/ice"
+#import "place/abbey"
+#import "place/town"
+#import "place/shore"
+#import "place/mine"
+#import "place/heath"

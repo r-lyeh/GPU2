@@ -1,0 +1,19 @@
+// life/traveller: somebody on a long way, seen from far: a hooded cloak down to the calves, a face in the shade of the hood, a bundle on the back, a staff. Stands still, facing +x.
+#import "core/kit"
+struct Traveller { float height [[clamp(1.2f, 2), comment("metres")]]; string cloak; bool staff; bool bundle; }; Traveller traveller_def = {1.72f, "cloth/sack", true, true};
+void build_traveller(Kit *k, Traveller *b) {
+    float H = b.height / 1.72f; int n = k.seg(14, 6), few = k.seg(8, 4); float turn = .06f * bell(k.seed, 1);
+    #define T3(x, y, z, r) Ring(vec3(x, y, z) * H, (r) * H, .02f)
+    for (int s : 0..2) { float z = s ? .095f : -.095f, f = s ? .10f : -.09f; Ring leg[3] = {T3(f * .4f, .55f, z, .070f), T3(f, .10f, z, .050f), T3(f + .01f, .0f, z, .052f)}; k.tube("fur/dark", leg, 3, few);      // legs in mid stride, and shoes
+        Ring shoe[3] = {T3(f - .05f, .035f, z, .040f), T3(f + .06f, .035f, z, .044f), T3(f + .16f, .025f, z, .022f)}; k.tube("fur/dark", shoe, 3, few, true); }
+    Ring body[8] = {T3(-.03f, .30f, 0, .275f), T3(-.02f, .50f, 0, .250f), T3(-.01f, .80f, 0, .215f), T3(0, 1.05f, 0, .195f), T3(.01f, 1.25f, 0, .205f), T3(.015f, 1.38f, 0, .175f), T3(.02f, 1.45f, 0, .100f), T3(.03f, 1.49f, 0, .075f)}; k.tube(b.cloak, body, 8, n);
+    for (Mesh *m : k.mesh) if (!strcmp(m.mat, b.cloak)) for (Vtx *v : m.v) { float a = atan2f(v.p.z, v.p.x), low = sat((1.25f * H - v.p.y) / (.9f * H)); float fold = sinf(a * 7 + 3 * noise(v.p * 2.2f, k.seed)) * .030f * low; v.p = v.p + vec3(cosf(a), 0, sinf(a)) * (fold * H); v.p.z *= .86f; v.n = (v.n + vec3(-sinf(a), 0, cosf(a)) * (cosf(a * 7) * -.5f * low)).norm(); }      // (it hangs in folds)
+    Ring hood[6] = {T3(-.02f, 1.44f, turn * .2f, .115f), T3(-.03f, 1.53f, turn * .4f, .128f), T3(-.03f, 1.62f, turn * .6f, .120f), T3(-.045f, 1.69f, turn * .6f, .085f), T3(-.07f, 1.73f, turn * .6f, .040f), T3(-.09f, 1.74f, turn * .6f, .012f)}; k.tube(b.cloak, hood, 6, n, true);
+    Ring face[4] = {T3(.045f, 1.50f, turn, .055f), T3(.055f, 1.56f, turn, .078f), T3(.055f, 1.62f, turn, .076f), T3(.045f, 1.67f, turn, .040f)}; k.tube("fur/pink", face, 4, few, true);
+    if (b.bundle) { Ring sack[5] = {T3(-.24f, .92f, 0, .05f), T3(-.27f, 1.00f, 0, .125f), T3(-.27f, 1.14f, 0, .140f), T3(-.25f, 1.27f, 0, .105f), T3(-.23f, 1.33f, 0, .03f)}; k.tube("cloth/linen", sack, 5, n, true); }
+    Ring arm[4] = {T3(.02f, 1.36f, .16f, .070f), T3(.12f, 1.14f, .24f, .062f), T3(.30f, 1.08f, .22f, .050f), T3(.35f, 1.09f, .21f, .040f)}; k.tube(b.cloak, arm, 4, few, true);
+    if (b.staff) { Ring st[3] = {T3(.42f, 0, .20f, .016f), T3(.38f, .85f, .21f, .017f), T3(.35f, 1.62f, .205f, .019f)}; k.tube("wood/weathered", st, 3, few, true); }
+    #undef T3
+    k.foot = .25f;
+}
+int main() { recipe("life/traveller", "somebody on a long way, in a hooded cloak", traveller_def, build_traveller); preset("dark", "{cloak: 'fur/dark'}"); preset("shepherd", "{cloak: 'cloth/blue', bundle: false}"); return 0; }

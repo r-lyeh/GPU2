@@ -1,0 +1,636 @@
+// core/surface: rock, earth, walls, roofs and barks, worked out point by point: colour, height, how open a point lies. Every noise in them repeats at the tile's edge.
+// From Andre Weissflog's Miriquidi (github.com/floooh/llm-arzgebirg-1, src/procgen/materials.c, The Unlicense), turned into C2. docs/ROADMAP-MIRIQUIDI.md says what came from there.
+#import "core/kit"
+
+[[export]] struct Texel { vec3 color; float height, ao; };      // colour: linear; height: in tenths of the tile
+[[export]] enum Surface { SURF_GRASS, SURF_FOREST, SURF_SOIL, SURF_ROAD, SURF_PEBBLES, SURF_ROCK, SURF_STRAW, SURF_COBBLE, SURF_MASONRY, SURF_DRYSTONE, SURF_GNEISS, SURF_DUNG, SURF_PLASTER, SURF_PLANKS, SURF_LOGS, SURF_FRAMEWORK, SURF_SHINGLES, SURF_THATCH, SURF_SPRUCE, SURF_BEECH, SURF_FIR, SURF_OAK, SURF_BIRCH, SURF_PINE, SURF_MAPLE, SURF_ASPEN, SURFACES };
+u32 hash_u32(u32 x) { x ^= x >> 16; x *= 0x7FEB352Du; x ^= x >> 15; x *= 0x846CA68Bu; x ^= x >> 16; return x; }
+u32 hash2(int x, int y) { return hash_u32((u32)x * 0x9E3779B1u ^ hash_u32((u32)y)); }
+u32 hash3(int x, int y, int z) { return hash_u32(hash2(x, y) ^ ((u32)z * 0x85EBCA77u)); }
+float hash_float(u32 h) { return (float)(h >> 8) / 16777216.0f; }
+float noise_grad(u32 h, float x, float y) { static const float g[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {.7071f, .7071f}, {-.7071f, .7071f}, {.7071f, -.7071f}, {-.7071f, -.7071f}}; return g[h >> 29][0] * x + g[h >> 29][1] * y; }
+float noise2_tiled(float x, float y, int px, int py, int seed) {      // about -1..1; px, py: the cells until it repeats, powers of two
+    float fx = floorf(x), fy = floorf(y), tx = x - fx, ty = y - fy; int mx = px - 1, my = py - 1, x0 = (int)fx & mx, y0 = (int)fy & my, x1 = (x0 + 1) & mx, y1 = (y0 + 1) & my;
+    float ux = tx * tx * tx * (tx * (tx * 6 - 15) + 10), uy = ty * ty * ty * (ty * (ty * 6 - 15) + 10);
+    float a = noise_grad(hash3(x0, y0, seed), tx, ty), b = noise_grad(hash3(x1, y0, seed), tx - 1, ty), c = noise_grad(hash3(x0, y1, seed), tx, ty - 1), d = noise_grad(hash3(x1, y1, seed), tx - 1, ty - 1);
+    return 1.5f * mixf(mixf(a, b, ux), mixf(c, d, ux), uy);
+}
+vec3 rgb(u32 c) { static float t[256]; static bool have; if (!have) { for (int i : 0..256) t[i] = powf((float)i / 255, 2.2f); have = true; } return vec3(t[c >> 16 & 255], t[c >> 8 & 255], t[c & 255]); }
+vec3 c_mix(vec3 a, vec3 b, float t) { return vec3(mixf(a.x, b.x, t), mixf(a.y, b.y, t), mixf(a.z, b.z, t)); }
+vec3 c_mul(vec3 a, float s) { return vec3(a.x * s, a.y * s, a.z * s); }
+
+// noise which repeats at the border of the texture, 'freq' is a power of two
+float tnoise(float u, float v, int freq, int seed) {
+    return noise2_tiled(u * (float)freq, v * (float)freq, freq, freq, seed);
+}
+
+float tfbm(float u, float v, int freq, int octaves, int seed) {
+    float sum = 0.0f, amp = 0.5f;
+    for (int i = 0; i < octaves; i++) {
+        sum += amp * tnoise(u, v, freq, seed + i);
+        freq *= 2;
+        amp *= 0.5f;
+    }
+    return sum;
+}
+
+typedef struct { float edge, id, dist, dx, dy; } Cells;
+
+// the centers of a cell and its neighbours
+typedef struct {
+    int ix, iy, nx, ny, seed;
+    float jitter;
+    float px[9], py[9];
+    u32 hash[9];
+} Centers;
+
+// they are the same for many pixels
+Centers find_centers(int ix, int iy, int nx, int ny, float jitter, int seed) {
+    Centers c = {}; c.ix = ix; c.iy = iy; c.nx = nx; c.ny = ny; c.seed = seed; c.jitter = jitter;
+    for (int k = 0; k < 9; k++) {
+        const int i = k % 3 - 1, j = k / 3 - 1;
+        const int cx = ((ix + i) % nx + nx) % nx, cy = ((iy + j) % ny + ny) % ny;
+        const u32 h = hash3(cx, cy, seed);
+        c.px[k] = (float)(ix + i) + 0.5f + jitter * (hash_float(h) - 0.5f);
+        c.py[k] = (float)(iy + j) + 0.5f + jitter * (hash_float(hash_u32(h)) - 0.5f);
+        c.hash[k] = h;
+    }
+    return c;
+}
+
+// irregular cells: distance to the border, a random number for each cell, and the position in it
+Cells cells(float u, float v, int nx, int ny, float jitter, int seed) {
+    const float x = u * (float)nx, y = v * (float)ny;
+    const Centers c = find_centers((int)floorf(x), (int)floorf(y), nx, ny, jitter, seed);
+    float d1 = 1e12f, d2 = 1e12f;       // squared
+    int best = 0;
+    for (int k = 0; k < 9; k++) {
+        const float px = c.px[k], py = c.py[k];
+        const float d = (px - x) * (px - x) + (py - y) * (py - y);
+        if (d < d1) {
+            d2 = d1;
+            d1 = d;
+            best = k;
+        } else if (d < d2) {
+            d2 = d;
+        }
+    }
+    const float dist = sqrtf(d1);
+    return (Cells){
+        .edge = sqrtf(d2) - dist, .id = hash_float(hash_u32(c.hash[best] + 77)), .dist = dist,
+        .dx = x - c.px[best], .dy = y - c.py[best],
+    };
+}
+
+
+Texel tex_grass(float u, float v) {
+    // short blades in random directions
+    float blades = 0.0f;
+    for (int i = 0; i < 3; i++) {
+        const float a = tnoise(u, v, 8, 10 + i) * 0.05f;
+        const float n = tnoise(u + a, v + a * 0.7f, 64 << (i & 1), 20 + i) * (i == 1 ? 0.6f : 1.0f);
+        blades = fmaxf(blades, 1.0f - fabsf(n) * 2.6f);
+    }
+    const float large = tfbm(u, v, 4, 4, 30);
+    const float dry = smooth(0.1f, 0.5f, tfbm(u, v, 8, 3, 35));
+    vec3 c = c_mix(rgb(0x282E1D), rgb(0x454830), sat(blades * 0.8f + large * 0.5f));
+    c = c_mix(c, rgb(0x675C42), 0.70f * dry);
+    return (Texel){ .color = c, .height = 0.10f * blades + 0.10f * large, .ao = 0.55f + 0.45f * blades };
+}
+
+Texel tex_forest(float u, float v) {
+    // needles, old leaves and small twigs, the moss is added by terrain.glsl
+    const float a = tfbm(u, v, 32, 3, 40), b = tfbm(u, v, 4, 4, 45);
+    const Cells leaf = cells(u + 0.02f * a, v + 0.02f * b, 38, 38, 0.9f, 50);
+    const float needles = 1.0f - sat(fabsf(tnoise(u + 0.03f * b, v, 128, 52)) * 3.0f);
+    vec3 c = c_mix(rgb(0x1E1A16), rgb(0x3A3229), sat(0.5f + a));
+    c = c_mix(
+        c, c_mix(rgb(0x342C24), rgb(0x6B5B49), hash_float((u32)(leaf.id * 65535.0f))), leaf.id > 0.30f ? smooth(0.05f, 0.2f, leaf.edge) : 0.0f
+    );
+    c = c_mix(c, rgb(0x5C4B3A), 0.3f * needles);
+    return (Texel){ .color = c,
+                      .height = 0.10f * leaf.id * smooth(0.0f, 0.3f, leaf.edge) + 0.16f * b + 0.05f * needles,
+                      .ao = 0.6f + 0.4f * smooth(0.0f, 0.25f, leaf.edge) };
+}
+
+Texel tex_soil(float u, float v) {
+    const float a = tfbm(u, v, 8, 5, 60), b = tfbm(u, v, 32, 3, 66);
+    const Cells clod = cells(u + 0.03f * a, v + 0.03f * b, 18, 18, 0.95f, 68);
+    const float lump = smooth(0.0f, 0.5f, clod.edge) * (0.4f + 0.6f * clod.id);
+    const vec3 c = c_mix(rgb(0x2C2620), rgb(0x524940), sat(0.35f + 0.5f * lump + 0.6f * b));
+    return (Texel){ .color = c, .height = 0.32f * lump + 0.2f * a, .ao = 0.5f + 0.5f * lump };
+}
+
+Texel tex_road(float u, float v) {
+    // packed earth with small stones
+    const float a = tfbm(u, v, 4, 5, 70), b = tfbm(u, v, 64, 2, 76);
+    // not round, and in very different sizes, otherwise it looks like a pattern of dots
+    const float bend = 0.13f * tnoise(u, v, 64, 79) + 0.07f * tnoise(u, v, 128, 80);
+    const Cells big = cells(u + 0.01f * a, v, 13, 13, 1.0f, 78), s = cells(u, v + 0.01f * a, 46, 46, 1.0f, 81);
+    const float size = 0.10f + 1.3f * fmaxf(big.id - 0.72f, 0.0f);
+    const float large = big.id > 0.72f ? smooth(size, size - 0.10f, big.dist + bend) : 0.0f;
+    const float small = s.id > 0.45f ? smooth(0.42f, 0.22f, s.dist + bend) * (0.4f + 0.6f * s.id) : 0.0f;
+    const vec3 earth = c_mix(rgb(0x37312A), rgb(0x5A5145), sat(0.5f + 0.7f * a + 0.35f * b));
+    const float hue = hash_float(hash2((int)(s.id * 9999.0f), 5));
+    vec3 c = c_mix(earth, c_mix(rgb(0x4A453E), rgb(0x6E675C), hue), small);
+    c = c_mix(c, c_mix(rgb(0x4E4B47), rgb(0x716B62), sat(0.5f + b + 3.0f * (big.id - 0.86f))), 0.85f * large);
+    const float stone = fmaxf(large, 0.6f * small);
+    return (Texel){ .color = c, .height = 0.12f * stone + 0.12f * a + 0.03f * b, .ao = 0.82f + 0.18f * stone };
+}
+
+Texel tex_pebbles(float u, float v) {
+    // the larger stones are above the smaller ones
+    const struct { int num; float min, size; } sizes[3] = {
+        { 52, 0.10f, 0.50f }, { 25, 0.42f, 0.48f }, { 11, 0.62f, 0.44f },
+    };
+    const float a = tfbm(u, v, 8, 4, 140), b = tfbm(u, v, 64, 2, 145);
+    Texel t = { .color = c_mix(rgb(0x2B261F), rgb(0x4A4236), sat(0.5f + a + b)), .height = 0.04f * a, .ao = 0.45f };
+    for (int i = 0; i < 3; i++) {
+        const float bend = 0.10f * tnoise(u, v, 32 << (i == 0), 150 + i);
+        const Cells s = cells(u, v, sizes[i].num, sizes[i].num, 0.95f, 155 + i);
+        const float r = sizes[i].size * (0.65f + 0.35f * s.id), d = (s.dist + bend) / r;
+        if (s.id < sizes[i].min || d >= 1.0f) {
+            continue;
+        }
+        const float hue = hash_float(hash2((int)(s.id * 65535.0f), i)), top = sqrtf(1.0f - d * d);
+        vec3 c = c_mix(rgb(0x4B4740), rgb(0x7D766A), hue);
+        c = hue > 0.93f ? rgb(0xA39D90) : (hue < 0.12f ? rgb(0x6A5038) : c);
+        t.color = c_mul(c, 0.82f + 0.30f * b + 0.18f * top);
+        t.height = (0.05f + 0.07f * (float)i) * (0.3f + 0.7f * top);
+        t.ao = 0.45f + 0.55f * smooth(0.0f, 0.7f, top);
+    }
+    return t;
+}
+
+// blocks with a flat surface, each one is tilted into another direction
+float facet(const Cells* c) {
+    const float a = 40.0f * c->id;
+    return c->id + 0.9f * (cosf(a) * c->dx + sinf(a) * c->dy);
+}
+
+Texel tex_rock(float u, float v) {
+    // Gneiss and mica schist: thin layers along u, broken into blocks with sharp edges. Nearly black, because the
+    // surface is old and full of lichen.
+    const float warp = tfbm(u, v, 4, 4, 80);
+    const float bend = v + 0.035f * warp;
+    const Cells block = cells(u + 0.03f * warp, bend, 3, 9, 1.0f, 87);
+    const Cells chip = cells(u + 0.02f * warp, bend, 9, 32, 1.0f, 88);
+    const float layers = tnoise(u + 0.3f * warp, bend, 8, 85) + tnoise(u, bend + 0.01f * warp, 64, 86);
+    const float fine = tfbm(u, v, 64, 3, 89);
+    const float crack = smooth(0.0f, 0.05f, block.edge), split = smooth(0.0f, 0.10f, chip.edge);
+    const float light = sat(0.30f + 0.35f * block.id + 0.30f * (chip.id - 0.5f) + 0.22f * layers + 0.5f * fine);
+    vec3 c = c_mix(rgb(0x1F1F1D), rgb(0x55514A), light);
+    const float lichen = smooth(0.22f, 0.40f, tfbm(u, v, 16, 4, 91));
+    c = c_mix(c, rgb(0x6A6B60), 0.45f * lichen);
+    const float moss = smooth(0.05f, 0.35f, tfbm(u, v, 4, 5, 93) + 0.25f * (1.0f - split));
+    c = c_mix(c, rgb(0x23290F), 0.6f * moss);
+    c = c_mul(c, (0.55f + 0.45f * crack) * (0.75f + 0.25f * split));
+    // each block has its own height, so the edges are sharp
+    return (Texel){
+        .color = c,
+        .height = 0.60f * facet(&block) + 0.20f * facet(&chip) - 0.10f * (1.0f - crack) + 0.05f * layers + 0.06f * fine,
+        .ao = (0.60f + 0.40f * crack) * (0.80f + 0.20f * split),
+    };
+}
+
+Texel tex_straw(float u, float v) {
+    // rows of stalks along v
+    const float wave = 0.01f * tnoise(u, v, 8, 100);
+    const float row = 0.5f + 0.5f * cosf((u + wave) * 2.0f * PI * 14.0f);
+    const float stalks = 1.0f - sat(fabsf(noise2_tiled((u + wave) * 128.0f, v * 16.0f, 128, 16, 102)) * 2.2f);
+    const float n = tfbm(u, v, 16, 3, 104);
+    const float straw = sat(row * 0.8f + 0.5f * stalks - 0.25f);
+    const vec3 c = c_mix(rgb(0x483E31), c_mix(rgb(0x776C54), rgb(0x968C74), sat(stalks + n)), straw);
+    return (Texel){ .color = c, .height = 0.35f * straw + 0.05f * n, .ao = 0.5f + 0.5f * straw };
+}
+
+Texel tex_cobble(float u, float v) {
+    const Cells s = cells(u + 0.008f * tnoise(u, v, 8, 110), v, 13, 13, 0.62f, 111);
+    const float stone = smooth(0.04f, 0.30f, s.edge), n = tfbm(u, v, 32, 3, 112);
+    const vec3 c = c_mix(rgb(0x54473A), c_mix(rgb(0x6F6B64), rgb(0x9A9284), sat(s.id + 0.5f * n)), stone);
+    return (Texel){ .color = c, .height = 0.45f * sqrtf(stone) + 0.05f * n, .ao = 0.4f + 0.6f * stone };
+}
+
+typedef struct { float edge, id, dx, dy; } Stone;
+
+// Broken stones the way a mason puts them together: rough courses, with one thick stone or up to three thin ones on top
+// of each other, some of them in two pieces. All distances are in meters.
+Stone rubble(float u, float v, int courses, int seed) {
+    // nothing is straight
+    const float wu = u + 0.012f * tnoise(u, v, 8, seed) + 0.005f * tnoise(u, v, 32, seed + 1);
+    const float wv = v + 0.014f * tnoise(u, v, 4, seed + 2) + 0.010f * tnoise(u, v, 16, seed + 3);
+    const float y = wv * (float)courses;
+    const int row = (((int)floorf(y)) % courses + courses) % courses;
+    const u32 row_hash = hash2(row, seed);
+    const int num = 5 + (int)(row_hash % 3);
+    const float x = wu * (float)num + hash_float(hash_u32(row_hash));
+    int col = (int)floorf(x);
+    float b[2];
+    // the joints between two stones are at irregular positions
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < 2; i++) {
+            const int c = ((col + i) % num + num) % num;
+            b[i] = (float)(col + i) + 0.7f * (hash_float(hash3(c, row, seed + 4)) - 0.5f);
+        }
+        col += pass > 0 ? 0 : (x < b[0] ? -1 : (x >= b[1] ? 1 : 0));
+    }
+    const float cell_w = (b[1] - b[0]) * 2.5f / (float)num, cell_h = 2.5f / (float)courses;
+    u32 h = hash3((col % num + num) % num, row, seed + 5);
+    const float kind = hash_float(h);
+    const int layers = kind < 0.16f ? 1 : (kind < 0.72f ? 2 : 3);
+    float t = sat((x - b[0]) / (b[1] - b[0])), fy = y - floorf(y), y0 = 0.0f, y1 = 1.0f;
+    for (int i = 1; i < layers; i++) {
+        h = hash_u32(h);
+        const float tilt = 0.30f * (hash_float(hash_u32(h + 9)) - 0.5f) * (t - 0.5f);
+        const float s = ((float)i + 0.45f * (hash_float(h) - 0.5f)) / (float)layers + tilt;
+        if (fy >= s) {
+            y0 = s;
+            h += 77;
+        } else {
+            y1 = fminf(y1, s);
+        }
+    }
+    float x0 = 0.0f, x1 = 1.0f;
+    h = hash_u32(h + (u32)(y0 > 0.0f) * 31 + (u32)(y1 < 1.0f) * 57);
+    if (layers > 1 && hash_float(h) < 0.55f) {
+        const float s = 0.30f + 0.40f * hash_float(hash_u32(h + 1)) + 0.12f * (fy - 0.5f);
+        x0 = t < s ? 0.0f : s;
+        x1 = t < s ? s : 1.0f;
+        h = hash_u32(h + (t < s ? 3 : 5));
+    }
+    const float hw = 0.5f * (x1 - x0) * cell_w, hh = 0.5f * (y1 - y0) * cell_h;
+    const float dx = (t - 0.5f * (x0 + x1)) * cell_w, dy = (fy - 0.5f * (y0 + y1)) * cell_h;
+    // a rectangle with broken corners
+    const float r = fminf(hw, hh) * (0.35f + 0.45f * hash_float(hash_u32(h + 11)));
+    const float qx = fabsf(dx) - hw + r, qy = fabsf(dy) - hh + r;
+    const float out = sqrtf(fmaxf(qx, 0.0f) * fmaxf(qx, 0.0f) + fmaxf(qy, 0.0f) * fmaxf(qy, 0.0f));
+    return (Stone){
+        .edge = r - out - fminf(fmaxf(qx, qy), 0.0f), .id = hash_float(hash_u32(h + 13)), .dx = dx / hw, .dy = dy / hh,
+    };
+}
+
+// gneiss: gray, some stones are brown from the iron in it
+vec3 gneiss(float u, float v, float id) {
+    const float fine = tfbm(u, v, 32, 4, 125);
+    const float layers = noise2_tiled(u * 8.0f, v * 64.0f, 8, 64, 126 + (int)(id * 20.0f));
+    const float hue = hash_float(hash2((int)(id * 9999.0f), 3));
+    const vec3 c = c_mix(rgb(0x4E4C49), rgb(0x8C867C), sat(0.10f + 0.65f * id + 0.6f * fine + 0.15f * layers));
+    return c_mix(c, rgb(0x6E5E4C), hue > 0.80f ? 0.45f : 0.10f * hue);
+}
+
+// how much a stone is tilted or curved
+float stone_shape(const Stone* s) {
+    const float a = 40.0f * s->id;
+    return 0.35f * s->id + 0.25f * (cosf(a) * s->dx + sinf(a) * s->dy);
+}
+
+Texel tex_masonry(float u, float v) {
+    // the joints are full of lime mortar, which also covers a part of the stones
+    const Stone s = rubble(u, v, 8, 1200);
+    const float n = tfbm(u, v, 32, 4, 127), spots = tfbm(u, v, 4, 5, 128);
+    const float cover = 0.012f + 0.045f * smooth(-0.05f, 0.45f, spots) + 0.020f * n;
+    const float stone = smooth(cover - 0.006f, cover + 0.008f, s.edge);
+    vec3 mortar = c_mix(rgb(0x7C7466), rgb(0x9C9484), sat(0.5f + 0.9f * n + 0.5f * spots));
+    mortar = c_mul(mortar, 1.0f - 0.10f * smooth(0.012f, 0.0f, fabsf(s.edge - cover)));
+    vec3 c = c_mix(mortar, gneiss(u, v, s.id), stone);
+    c = c_mul(c, 0.92f + 0.35f * tfbm(u, v, 2, 3, 129));
+    return (Texel){
+        .color = c, .height = 0.05f * n + stone * (0.05f + 0.10f * stone_shape(&s)), .ao = 0.85f + 0.15f * stone,
+    };
+}
+
+// Stones from the fields: no courses, no right angles. 'edge' is 0 at the border and about 1 in the middle.
+Cells field_stones(float u, float v, int nx, int ny, int seed) {
+    const float wu = u + 0.020f * tnoise(u, v, 8, seed) + 0.008f * tnoise(u, v, 32, seed + 1);
+    const float wv = v + 0.016f * tnoise(u, v, 8, seed + 2) + 0.007f * tnoise(u, v, 32, seed + 3);
+    Cells s = cells(wu, wv, nx, ny, 1.0f, seed + 4);
+    // round corners, and stones which don't fill their place
+    s.edge = fminf(s.edge, 1.25f * (0.72f + 0.25f * s.id - s.dist));
+    return s;
+}
+
+Texel tex_drystone(float u, float v) {
+    // without mortar: open gaps with smaller stones in them, moss and lichen
+    const float n = tfbm(u, v, 32, 4, 137);
+    const Cells big = field_stones(u, v, 6, 11, 1300), small = field_stones(u, v, 17, 27, 1310);
+    const float front = smooth(0.030f, 0.075f, big.edge + 0.04f * n), behind = smooth(0.05f, 0.16f, small.edge);
+    const float round = sqrtf(sat(2.2f * big.edge)), id = front > 0.5f ? big.id : small.id;
+    vec3 c = c_mul(gneiss(u, v, id), front > 0.5f ? 0.70f + 0.30f * round : 0.62f);
+    c = c_mix(c, rgb(0x8F9184), 0.55f * smooth(0.16f, 0.34f, tfbm(u, v, 16, 4, 141)));
+    c = c_mix(c, rgb(0x343B1C), 0.75f * smooth(0.10f, 0.35f, tfbm(u, v, 4, 5, 142) + 0.15f * (1.0f - round)));
+    const float stone = fmaxf(front, 0.75f * behind);
+    c = c_mix(rgb(0x25221D), c, stone);
+    return (Texel){
+        .color = c,
+        .height = front * (0.16f + 0.24f * round + 0.10f * facet(&big) + 0.07f * n) + (1.0f - front) * 0.08f * behind,
+        .ao = 0.40f + 0.60f * stone * (0.65f + 0.35f * fmaxf(front, 0.3f) * round),
+    };
+}
+
+// The surface of one stone, broken along its layers. For stones with their own mesh, it's used with twice the size.
+Texel tex_gneiss(float u, float v) {
+    const float warp = tfbm(u, v, 4, 4, 160), n = tfbm(u, v, 64, 3, 161), a = tfbm(u, v, 8, 5, 164);
+    const float bend = v + 0.05f * warp;
+    const float layers = noise2_tiled(u * 4.0f, bend * 32.0f, 4, 32, 168)
+        + 0.6f * noise2_tiled(u * 16.0f, bend * 128.0f, 16, 128, 169);
+    // small steps where a piece has split off
+    const Cells chip = cells(u + 0.04f * a, bend + 0.03f * n, 5, 11, 1.0f, 170);
+    const float edge = smooth(0.0f, 0.08f, chip.edge);
+    vec3 c = c_mix(rgb(0x4C4A47), rgb(0x8E887E), sat(0.42f + 0.22f * layers + 0.5f * a + 0.8f * n));
+    c = c_mix(c, rgb(0x6E5E4C), 0.5f * smooth(0.10f, 0.40f, tfbm(u, v, 4, 4, 171)));
+    // quartz and mica
+    c = c_mix(c, rgb(0xB4AFA4), 0.55f * smooth(0.34f, 0.60f, tnoise(u, v, 128, 172)));
+    c = c_mix(c, rgb(0x2A2826), 0.55f * smooth(0.34f, 0.60f, tnoise(u, v, 128, 173)));
+    const float lichen = smooth(0.17f, 0.24f, tfbm(u, v, 16, 5, 174));
+    c = c_mix(c, c_mix(rgb(0x8F9184), rgb(0x7E8266), sat(0.5f + 3.0f * a)), 0.6f * lichen);
+    c = c_mix(c, rgb(0x343B1C), 0.65f * smooth(0.18f, 0.40f, tfbm(u, v, 4, 5, 175)));
+    c = c_mul(c, 0.72f + 0.28f * edge);
+    return (Texel){
+        .color = c, .height = 0.13f * facet(&chip) + 0.05f * layers + 0.10f * a + 0.05f * n + 0.03f * lichen,
+        .ao = 0.70f + 0.30f * edge,
+    };
+}
+
+// Matted straws in all directions. They are at most as long as a grid cell, so four cells are enough.
+#define STRAW_LAYERS (10)
+#define STRAW_CELLS (17)            // at most, in both directions
+typedef struct { float id, x, y, dx, dy, len, width; } Straw;
+
+int straw_num(int layer) {
+    return 11 + 3 * (layer % 3);
+}
+
+static const Straw* find_straws(int layer) {
+    static Straw straws[STRAW_LAYERS][STRAW_CELLS * STRAW_CELLS];
+    if (straws[layer][0].len == 0.0f) {
+        const int num = straw_num(layer);
+        for (int i = 0; i < num * num; i++) {
+            const u32 h = hash2(i % num + 64 * (i / num), 1820 + layer);
+            const float id = hash_float(h), a = 6.28f * hash_float(hash_u32(h + 1));
+            straws[layer][i] = (Straw){
+                .id = id, .x = hash_float(hash_u32(h + 3)), .y = hash_float(hash_u32(h + 4)),
+                .dx = cosf(a), .dy = sinf(a),
+                .len = 0.24f + 0.16f * hash_float(hash_u32(h + 2)), .width = 0.030f + 0.025f * id,
+            };
+        }
+    }
+    return straws[layer];
+}
+
+Texel tex_dung(float u, float v) {
+    const float n = tfbm(u, v, 32, 4, 180), old = tfbm(u, v, 4, 4, 181);
+    Texel t = {
+        .color = c_mix(rgb(0x1E1712), rgb(0x3E2F22), sat(0.5f + 1.2f * n + 0.6f * old)),
+        .height = 0.10f * n, .ao = 0.62f,
+    };
+    for (int k = 0; k < STRAW_LAYERS; k++) {
+        const Straw* straws = find_straws(k);
+        const int num = straw_num(k);
+        // each layer is moved, else the grid would be visible
+        const float x = u * (float)num + hash_float(hash2(k, 182)), y = v * (float)num + hash_float(hash2(k, 183));
+        const int cx = (int)floorf(x - 0.5f), cy = (int)floorf(y - 0.5f);
+        const float up = (float)(k + 1) / (float)STRAW_LAYERS;
+        for (int i = 0; i < 4; i++) {
+            const int gx = cx + (i & 1), gy = cy + (i >> 1);
+            const Straw* s = &straws[((gy + num) % num) * num + (gx + num) % num];
+            const float px = x - (float)gx - 0.43f - 0.14f * s->x, py = y - (float)gy - 0.43f - 0.14f * s->y;
+            const float along = px * s->dx + py * s->dy;
+            const float across = fabsf(py * s->dx - px * s->dy + 0.25f * along * along);
+            if (fabsf(along) < s->len && across < s->width) {
+                const float round = 1.0f - 0.7f * across / s->width;
+                const float light = sat(s->id * s->id + 0.5f * old + 0.25f * up - 0.1f);
+                const vec3 c = c_mix(rgb(0x3A2B1D), rgb(0x92815C), light);
+                t = (Texel){
+                    .color = c_mul(c, 0.6f + 0.4f * round), .height = 0.05f * up + 0.03f * round + 0.10f * n,
+                    .ao = 0.70f + 0.30f * up,
+                };
+            }
+        }
+    }
+    return t;
+}
+
+Texel tex_plaster(float u, float v) {
+    const float a = tfbm(u, v, 2, 5, 130), b = tfbm(u, v, 32, 3, 136);
+    vec3 c = c_mix(rgb(0xAFA38E), rgb(0xCFC6B4), sat(0.6f + 0.8f * a + 0.2f * b));
+    c = c_mix(c, rgb(0x9B8560), 0.45f * smooth(0.22f, 0.5f, tfbm(u, v, 8, 4, 139)));
+    return (Texel){ .color = c, .height = 0.05f * a + 0.03f * b, .ao = 1.0f };
+}
+
+vec3 grain_of(float along, float across, float id, u32 dark, u32 light) {
+    // weathered: gray with brown grain
+    const float grain = noise2_tiled(across * 64.0f, along * 4.0f, 64, 4, 140 + (int)(id * 50.0f));
+    const float fine = noise2_tiled(across * 128.0f, along * 8.0f, 128, 8, 145);
+    return c_mix(rgb(dark), rgb(light), sat(0.25f + 0.5f * id + 0.35f * grain + 0.25f * fine));
+}
+
+Texel tex_planks(float u, float v) {
+    const float x = u * 11.0f, f = x - floorf(x), id = hash_float(hash2((int)floorf(x), 150));
+    const float gap = smooth(0.0f, 0.06f, fminf(f, 1.0f - f));
+    vec3 c = grain_of(v + id, u, id, 0x40362C, 0x7E7264);
+    c = c_mul(c, 0.25f + 0.75f * gap);
+    return (Texel){ .color = c, .height = 0.16f * gap + 0.06f * id, .ao = 0.4f + 0.6f * gap };
+}
+
+Texel tex_logs(float u, float v) {
+    // round logs on top of each other, with moss or clay in between
+    const float y = v * 9.0f, f = y - floorf(y), id = hash_float(hash2((int)floorf(y), 155));
+    const float round = sqrtf(sat(1.0f - (2.0f * f - 1.0f) * (2.0f * f - 1.0f)));
+    vec3 c = grain_of(u + id, v, id, 0x3A2F25, 0x7C6A55);
+    c = c_mix(rgb(0x6E6046), c, smooth(0.15f, 0.45f, round));
+    c = c_mul(c, 0.45f + 0.55f * round);
+    return (Texel){ .color = c, .height = 0.75f * round, .ao = 0.4f + 0.6f * round };
+}
+
+Texel tex_framework(float u, float v) {
+    // two bays with posts and one rail, and a long brace in every other one. The same as framework() in parts.c, which
+    // replaces it at a small distance.
+    const float wx = u + 0.004f * tnoise(u, v, 8, 160), wy = v + 0.004f * tnoise(u, v, 8, 161);
+    const float bx = wx * 2.0f - floorf(wx * 2.0f), post = 0.5f * fminf(bx, 1.0f - bx);
+    const float rail = fminf(fabsf(wy - 0.36f), fminf(wy, 1.0f - wy) + 0.004f);
+    const float brace = wx < 0.5f ? fabsf(bx - 1.15f * wy) * 0.33f : 1.0f;
+    const float d = fminf(fminf(post, rail), brace), beam = smooth(0.040f, 0.034f, d);
+    const Texel wall = tex_plaster(u, v);
+    const bool vertical = post < rail;
+    const vec3 oak = grain_of(vertical ? v : u, vertical ? u : v, 0.3f, 0x35291F, 0x67523F);
+    vec3 c = c_mix(c_mul(wall.color, 0.95f), oak, beam);
+    c = c_mul(c, 1.0f - 0.35f * smooth(0.055f, 0.042f, d) * (1.0f - beam));
+    return (Texel){ .color = c,
+                      .height = 0.20f * beam + wall.height * (1.0f - beam),
+                      .ao = 0.7f + 0.3f * smooth(0.036f, 0.07f, fabsf(d - 0.03f)) };
+}
+
+Texel tex_shingles(float u, float v) {
+    const float y = v * 14.0f;
+    const int row = (int)floorf(y);
+    const float fy = y - floorf(y);
+    const float x = u * 22.0f + 0.5f * (float)(row & 1) + 0.2f * hash_float(hash2(row, 170));
+    const int col = (int)floorf(x);
+    const float fx = x - floorf(x);
+    const u32 h = hash3(((col % 22) + 22) % 22, row, 171);
+    const float id = hash_float(h), len = 0.10f * hash_float(hash_u32(h));
+    // each shingle covers the upper part of the one below
+    const float gap = smooth(0.0f, 0.07f, fminf(fx, 1.0f - fx)) * smooth(0.0f, 0.10f, fy - len);
+    vec3 c = grain_of(v * 3.0f + id, u + id, id, 0x3A322A, 0x726960);
+    c = c_mix(c, rgb(0x444A2C), 0.6f * smooth(0.1f, 0.45f, tfbm(u, v, 4, 4, 173)));
+    c = c_mul(c, (0.35f + 0.65f * gap) * (0.8f + 0.35f * (1.0f - fy)));
+    return (Texel){ .color = c, .height = 0.32f * (1.0f - fy) * gap + 0.05f * id, .ao = 0.45f + 0.55f * gap };
+}
+
+Texel tex_thatch(float u, float v) {
+    const float bend = 0.02f * tnoise(u, v, 8, 180);
+    const float reed = noise2_tiled((u + bend) * 128.0f, v * 8.0f, 128, 8, 181),
+                fine = noise2_tiled(u * 256.0f, v * 16.0f, 256, 16, 182);
+    const float y = v * 5.0f + 0.12f * tnoise(u, v, 8, 183), fy = y - floorf(y);
+    const float step = smooth(0.0f, 0.15f, fy);
+    vec3 c = c_mix(rgb(0x453D31), rgb(0x807561), sat(0.5f + 0.5f * reed + 0.35f * fine));
+    c = c_mix(c, rgb(0x43492B), 0.8f * smooth(0.0f, 0.4f, tfbm(u, v, 4, 4, 185)));
+    c = c_mul(c, 0.6f + 0.4f * step);
+    return (Texel){ .color = c, .height = 0.18f * (1.0f - fy) * step + 0.10f * reed, .ao = 0.6f + 0.4f * step };
+}
+
+// The bark textures show 1 x 1 m, colors and patterns are from photos of each species.
+
+// small round scales, reddish brown. Only old trees have some grey spots.
+Texel tex_spruce(float u, float v) {
+    const float n = tfbm(u, v, 32, 4, 195), warp = 0.04f * tfbm(u, v, 8, 4, 190);
+    const Cells s = cells(u + warp + 0.03f * n, v + warp - 0.03f * n, 24, 19, 1.0f, 193);
+    // the scales are only visible by their relief, the color changes in larger spots
+    const float scale = smooth(0.0f, 0.35f, s.edge + 0.5f * n);
+    vec3 c = c_mix(rgb(0x493A30), rgb(0x695446), sat(0.35f + 0.15f * s.id + 1.3f * n));
+    c = c_mix(c, rgb(0x604839), 0.55f * smooth(0.0f, 0.3f, tfbm(u, v, 4, 5, 197)));
+    c = c_mix(c, rgb(0x716A5C), 0.35f * smooth(0.15f, 0.40f, tfbm(u, v, 4, 5, 196)));
+    c = c_mix(c_mul(c, 0.55f), c, scale);
+    return (Texel){ .color = c, .height = 0.14f * scale + 0.10f * s.id + 0.20f * n, .ao = 0.75f + 0.25f * scale };
+}
+
+Texel tex_beech(float u, float v) {
+    const float a = tfbm(u, v, 4, 5, 200), wrinkles = noise2_tiled(u * 4.0f, v * 32.0f, 4, 32, 206);
+    vec3 c = c_mix(rgb(0x46453E), rgb(0x65635A), sat(0.5f + 0.7f * a + 0.15f * wrinkles));
+    // lichens, and scars of old branches
+    c = c_mix(c, rgb(0x6F7166), 0.5f * smooth(0.12f, 0.35f, tfbm(u, v, 8, 4, 208)));
+    const Cells s = cells(u, v, 3, 2, 0.8f, 209);
+    const float scar = s.id > 0.6f ? smooth(0.10f, 0.05f, s.dist) : 0.0f;
+    c = c_mix(c, rgb(0x34322E), 0.7f * scar);
+    return (Texel){ .color = c, .height = 0.03f * wrinkles + 0.05f * a - 0.05f * scar, .ao = 1.0f - 0.3f * scar };
+}
+
+// grey, broken into small plates with corners
+Texel tex_fir(float u, float v) {
+    const float n = tfbm(u, v, 32, 3, 212), warp = 0.025f * tfbm(u, v, 8, 4, 210);
+    const Cells s = cells(u + warp + 0.012f * n, v - warp + 0.012f * n, 18, 13, 0.80f, 211);
+    const float plate = smooth(0.0f, 0.20f, s.edge + 0.15f * n);
+    vec3 c = c_mix(rgb(0x47433B), rgb(0x645F54), sat(0.25f + 0.5f * s.id + 1.0f * n));
+    c = c_mix(c, rgb(0x74756A), 0.5f * smooth(0.10f, 0.35f, tfbm(u, v, 4, 4, 213)));
+    // some parts are still smooth
+    const float cracks = smooth(-0.30f, 0.10f, tfbm(u, v, 4, 4, 214));
+    c = c_mix(c, rgb(0x332E28), 0.65f * cracks * (1.0f - plate));
+    return (Texel){
+        .color = c, .height = 0.20f * plate * cracks + 0.10f * n, .ao = 1.0f - 0.35f * cracks * (1.0f - plate),
+    };
+}
+
+// long ridges and deep furrows
+Texel tex_oak(float u, float v) {
+    // noise is 0 along winding lines, stretched they look like furrows which split and join again
+    const float n = tfbm(u, v, 32, 3, 222), warp = 0.05f * tfbm(u, v, 4, 4, 220);
+    const float a = fabsf(noise2_tiled((u + warp) * 16.0f, v * 4.0f, 16, 4, 221) + 0.18f * n);
+    const float b = fabsf(noise2_tiled((u - warp) * 32.0f, v * 8.0f, 32, 8, 224) + 0.18f * n);
+    const float ridge = smooth(0.0f, 0.24f, a) * mixf(0.45f, 1.0f, smooth(0.0f, 0.22f, b));
+    vec3 c = c_mix(rgb(0x544A40), rgb(0x786D60), sat(0.35f + 0.8f * n + 0.6f * a));
+    c = c_mix(c, rgb(0x74776A), 0.5f * smooth(0.10f, 0.35f, tfbm(u, v, 4, 4, 223)));
+    c = c_mix(rgb(0x2A231D), c, ridge);
+    return (Texel){ .color = c, .height = 0.55f * ridge + 0.12f * n, .ao = 0.50f + 0.50f * ridge };
+}
+
+// white, with thin dark lines around the trunk and black, rough patches
+Texel tex_birch(float u, float v) {
+    const float a = tfbm(u, v, 4, 4, 230), n = tfbm(u, v, 32, 3, 231);
+    vec3 c = c_mix(rgb(0x827E72), rgb(0xA3A095), sat(0.55f + 0.8f * a));
+    c = c_mix(c, rgb(0xA08672), 0.35f * smooth(0.15f, 0.4f, tfbm(u, v, 8, 3, 232)));
+    const float lines = smooth(0.42f, 0.62f, noise2_tiled(u * 16.0f, v * 64.0f, 16, 64, 233) + 0.3f * a);
+    c = c_mix(c, rgb(0x3F3933), 0.75f * lines);
+    const Cells s = cells(u + 0.02f * n, v, 4, 5, 0.9f, 234);
+    const float black = s.id > 0.55f ? smooth(0.30f, 0.20f, s.dist + 0.35f * n) : 0.0f;
+    c = c_mix(c, c_mix(rgb(0x1D1A17), rgb(0x3E3831), sat(0.5f + 2.0f * n)), black);
+    return (Texel){ .color = c, .height = 0.08f * a - 0.03f * lines + black * (0.15f + 0.4f * n), .ao = 1.0f };
+}
+
+// large plates of thin layers, the color is multiplied with orange in the upper part of the tree
+Texel tex_pine(float u, float v) {
+    const float n = tfbm(u, v, 32, 4, 243), warp = 0.025f * tfbm(u, v, 8, 3, 240);
+    const float a = fabsf(noise2_tiled((u + warp) * 8.0f, v * 2.0f, 8, 2, 241) + 0.25f * n);
+    const float b = fabsf(noise2_tiled((u - warp) * 8.0f, v * 8.0f, 8, 8, 244) + 0.25f * n);
+    const float plate = smooth(0.0f, 0.20f, a) * mixf(0.6f, 1.0f, smooth(0.0f, 0.12f, b));
+    // thin layers with curved borders
+    const float layers = tfbm(u, v, 8, 4, 242) * 9.0f, step = layers - floorf(layers);
+    vec3 c = c_mix(rgb(0x5F5249), rgb(0x827265), sat(0.35f + 0.35f * step + 0.9f * n));
+    c = c_mix(rgb(0x37302A), c, plate);
+    return (Texel){
+        .color = c, .height = 0.45f * plate + 0.06f * step + 0.12f * n, .ao = 0.55f + 0.45f * plate,
+    };
+}
+
+// grey, the old bark falls off in flat pieces and leaves lighter, reddish spots
+Texel tex_maple(float u, float v) {
+    const float n = tfbm(u, v, 32, 4, 252), warp = 0.06f * tfbm(u, v, 8, 4, 250);
+    const Cells s = cells(u + warp + 0.03f * n, v + warp - 0.03f * n, 10, 6, 1.0f, 251);
+    const float border = smooth(0.0f, 0.10f, s.edge + 0.3f * n), gone = s.id > 0.70f ? border : 0.0f;
+    vec3 c = c_mix(rgb(0x514E44), rgb(0x6A675A), sat(0.45f + 1.3f * n));
+    c = c_mix(c, rgb(0x71664F), 0.6f * gone);
+    c = c_mix(c, rgb(0x82857A), 0.7f * smooth(0.06f, 0.24f, tfbm(u, v, 8, 5, 253)));
+    c = c_mix(c_mul(c, 0.72f), c, border);
+    return (Texel){ .color = c, .height = 0.10f * border - 0.08f * gone + 0.16f * n, .ao = 0.85f + 0.15f * border };
+}
+
+// light grey-green, with rows of dark spots which have the shape of a diamond
+Texel tex_aspen(float u, float v) {
+    const float a = tfbm(u, v, 4, 4, 260), n = tfbm(u, v, 32, 3, 261);
+    vec3 c = c_mix(rgb(0x6C6C5E), rgb(0x908E7E), sat(0.5f + 0.8f * a + 0.4f * n));
+    c = c_mix(c, rgb(0x676C4C), 0.4f * smooth(0.05f, 0.35f, tfbm(u, v, 4, 3, 262)));
+    enum { COLUMNS = 9, ROWS = 14 };
+    const float x = u * COLUMNS + 0.10f * n, y = v * ROWS + 0.10f * n;
+    const int col = (int)floorf(x), row = (int)floorf(y);
+    const u32 h = hash3((col + COLUMNS) % COLUMNS, (row + ROWS) % ROWS, 263), h2 = hash_u32(h);
+    const float dx = fabsf(x - floorf(x) - 0.35f - 0.3f * hash_float(h));
+    const float dy = fabsf(y - floorf(y) - 0.35f - 0.3f * hash_float(h2));
+    const float size = mixf(0.4f, 1.0f, hash_float(hash_u32(h2)));
+    const float spot = smooth(1.15f, 0.75f, dx / (0.33f * size) + dy / (0.24f * size));
+    c = c_mix(c, rgb(0x35312A), 0.85f * spot);
+    return (Texel){ .color = c, .height = 0.06f * a + 0.08f * n + 0.10f * spot, .ao = 1.0f - 0.25f * spot };
+}
+
+
+// one point of a surface. Call surface_begin() once before several threads do
+[[export]] void surface_begin() { rgb(0); for (int k : 0..10) find_straws(k); }
+[[export]] Texel surface(Surface s, float u, float v) {
+    switch (s) {
+        case SURF_GRASS: return tex_grass(u, v);
+        case SURF_FOREST: return tex_forest(u, v);
+        case SURF_SOIL: return tex_soil(u, v);
+        case SURF_ROAD: return tex_road(u, v);
+        case SURF_PEBBLES: return tex_pebbles(u, v);
+        case SURF_ROCK: return tex_rock(u, v);
+        case SURF_STRAW: return tex_straw(u, v);
+        case SURF_COBBLE: return tex_cobble(u, v);
+        case SURF_MASONRY: return tex_masonry(u, v);
+        case SURF_DRYSTONE: return tex_drystone(u, v);
+        case SURF_GNEISS: return tex_gneiss(u, v);
+        case SURF_DUNG: return tex_dung(u, v);
+        case SURF_PLASTER: return tex_plaster(u, v);
+        case SURF_PLANKS: return tex_planks(u, v);
+        case SURF_LOGS: return tex_logs(u, v);
+        case SURF_FRAMEWORK: return tex_framework(u, v);
+        case SURF_SHINGLES: return tex_shingles(u, v);
+        case SURF_THATCH: return tex_thatch(u, v);
+        case SURF_SPRUCE: return tex_spruce(u, v);
+        case SURF_BEECH: return tex_beech(u, v);
+        case SURF_FIR: return tex_fir(u, v);
+        case SURF_OAK: return tex_oak(u, v);
+        case SURF_BIRCH: return tex_birch(u, v);
+        case SURF_PINE: return tex_pine(u, v);
+        case SURF_MAPLE: return tex_maple(u, v);
+        case SURF_ASPEN: return tex_aspen(u, v);
+        default: return tex_grass(u, v);
+    }
+}

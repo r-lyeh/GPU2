@@ -1,0 +1,10 @@
+stars.bin: the stars one can see with the naked eye, for `--real-stars` (off by default: src/stars.c).
+
+Source: Bright Star Catalogue, 5th revised edition (preliminary), D. Hoffleit and W. H. Warren Jr., 1991, Yale University Observatory;
+distributed by the Astronomical Data Center, NASA Goddard Space Flight Center: http://tdc-www.harvard.edu/catalogs/bsc5.html
+
+This file is data/stars.bin of llm-arzgebirg-1 (github.com/floooh/llm-arzgebirg-1), made from the catalogue by its tools/sky.py: right ascension, declination, magnitude
+and colour of 6683 stars and five planets, 4 x 16 bits each, moved back to the year 1450. src/stars.c leaves the planets out and moves the stars forward to 2000, where our Milky Way is.
+
+The catalogue has no formal licence. The data centre allowed it to be passed on with its source and its authors named; whether a changed copy like this one may be passed on
+was never settled. gpu2 does not need the file: delete both, and `--real-stars` shows the invented sky.

@@ -1,0 +1,34 @@
+// vegetation/palm: a date palm by the water of an oasis: a rough trunk, seldom quite straight, and a crown of long fronds that rise, arch and hang; the old ones dry against the trunk.
+#import "core/kit"
+struct Palm { float height [[clamp(1, 20)]]; int fronds [[clamp(6, 50)]]; float lean [[clamp(0, .8f)]]; }; Palm palm_def = {8.5f, 30, .16f};
+void frond(Kit *k, vec3 p, float a, float rise, float L, float w, int segs, float fall, u32 q) {
+    const char *M = "needle/fern"; vec3 out = vec3(cosf(a), 0, sinf(a)), side = vec3(-sinf(a), 0, cosf(a)); u32 l0 = 0, r0 = 0; float tw = .35f * bell(q, 9); side = (side + vec3(0, tw, 0)).norm();
+    for (int s : 0..=segs) {
+        float t = (float)s / segs, e = rise - fall * t * (.55f + .45f * t); vec3 d = (out * cosf(e) + vec3(0, sinf(e), 0)).norm(), up = d.cross(side) * -1; if (up.y < 0) up = up * -1; float hw = w * .5f * (t < .12f ? .35f + 5.4f * t : 1.0f), v = 1 - t, sway = t * t * .8f;
+        u32 l = k.vtx(M, Vtx(p - side * hw - up * (hw * .45f), (up - side * .5f).norm(), vec2(0, v), sway)); k.vtx(M, Vtx(p, up, vec2(.5f, v), sway)); u32 r = k.vtx(M, Vtx(p, up, vec2(.5f, v), sway)); k.vtx(M, Vtx(p + side * hw - up * (hw * .45f), (up + side * .5f).norm(), vec2(1, v), sway));
+        if (s) { k.tri(M, l0, l0 + 1, l + 1); k.tri(M, l0, l + 1, l); k.tri(M, r0, r0 + 1, r + 1); k.tri(M, r0, r + 1, r); } l0 = l; r0 = r; p = p + d * (L / segs);
+    }
+}
+void build_palm(Kit *k, Palm *t) {
+    float H = t.height * between(k.seed, 1, .9f, 1.1f), a = 6.28f * rnd(k.seed, 2); vec3 o = vec3(cosf(a), 0, sinf(a)); enum { N = 9 }; Ring r[N]; for (int i : 0..N) { float u = (float)i / (N - 1); r[i] = Ring(o * (t.lean * H * u * (1.5f - .6f * u)) + vec3(.05f * bell(k.seed, 20 + (u32)i), H * u, .05f * bell(k.seed, 30 + (u32)i)), .17f + .13f * powf(1 - u, 5) + (i == N - 1 ? .05f : 0), 0); } r[0].p.y = -.2f;
+    k.tube("bark/spruce", r, N, k.seg(14, 5)); if (k.has(.3f)) for (int i : 0..(int)(H * 3.2f)) { float u = (i + .5f) / (H * 3.2f); int j = (int)(u * (N - 1)); if (j > N - 2) j = N - 2; vec3 c = r[j].p.mix(r[j + 1].p, u * (N - 1) - j); float an = 2.4f * i, R = .17f + .13f * powf(1 - u, 5); Ring b[2] = {Ring(c + vec3(cosf(an) * R * .8f, -.05f, sinf(an) * R * .8f), .075f, 0), Ring(c + vec3(cosf(an) * (R + .05f), .09f, sinf(an) * (R + .05f)), .03f, 0)}; k.tube("bark/spruce", b, 2, 4, true); }      // (the stumps of its old fronds)
+    vec3 top = r[N - 1].p; int n = k.detail < .2f ? t.fronds * 6 / 10 : t.fronds, segs = k.detail < .2f ? 3 : 7; float wide = k.detail < .2f ? 1.35f : 1;
+    for (int i : 0..n) { u32 q = key(k.seed, 100 + (u32)i); float u = (float)i / n; frond(k, top + vec3(0, -.10f * u, 0), 2.39996f * i + .3f * bell(q, 1), mixf(1.35f, -.15f, u) + .10f * bell(q, 2), between(q, 3, 2.7f, 3.5f) * (.72f + .28f * sinf(3.1f * (.15f + .85f * u))), between(q, 4, .62f, .80f) * wide, segs, mixf(1.0f, 1.25f, rnd(q, 5)), q); }
+    int from = k.count("needle/fern"); for (int i : 0..(k.detail < .2f ? 5 : 11)) { u32 q = key(k.seed, 200 + (u32)i); frond(k, top + vec3(0, -.25f, 0), 2.39996f * i + 1, -.55f - .5f * rnd(q, 2), between(q, 3, 1.5f, 2.3f), .5f * wide, segs > 4 ? 4 : 2, .7f, q); } k.dye("needle/fern", from, vec3(.190f, .125f, .058f));
+    k.foot = .35f;
+}
+struct Dry { float height [[clamp(.1f, 2)]]; }; Dry dry_def = {.62f};
+void build_dry(Kit *k, Dry *t) {                               // a low round bush of the desert, grey and nearly leafless
+    int n = k.detail < .2f ? 16 : 46; float H = t.height; for (int i : 0..n) { u32 q = key(k.seed, (u32)i); float a = 2.39996f * i, e = acosf(1 - (i + .5f) / n * .96f); vec3 d = vec3(sinf(e) * cosf(a), cosf(e) + .12f, sinf(e) * sinf(a)).norm(), p = vec3(0, 0, 0); Ring s[4]; for (int j : 0..4) { s[j] = Ring(p, (.011f - .0026f * j) * (k.detail < .2f ? 2.2f : 1), .15f * j * j / 9); p = p + d * (H * between(q, 3, .26f, .40f)); d = (d + vec3(.35f * bell(q, 10 + (u32)j), .18f, .35f * bell(q, 20 + (u32)j))).norm(); } k.tube("bark/pale", s, 4, 3);
+        if (k.has(.3f)) for (int b : 1..4) { u32 w = key(q, 40 + (u32)b); vec3 o = s[b].p, f = (d + vec3(.9f * bell(w, 1), .4f * bell(w, 2), .9f * bell(w, 3))).norm(); Ring z[2] = {Ring(o, .006f, .1f), Ring(o + f * (H * .30f), .002f, .2f)}; k.tube("bark/pale", z, 2, 3); } }
+    k.foot = .1f;
+}
+struct Blades { float height [[clamp(.1f, 2)]]; int many [[clamp(5, 200)]]; }; Blades blades_def = {.62f, 74};
+void build_blades(Kit *k, Blades *t) {                         // a tussock of dune grass: stiff straw-coloured blades from one root, bent over at their tips
+    const char *M = "leaf/herb"; int n = k.detail < .2f ? t.many / 4 : t.many, segs = k.detail < .2f ? 1 : 3; float wide = k.detail < .2f ? .030f : .010f;
+    for (int i : 0..n) { u32 q = key(k.seed, (u32)i); float a = 6.2832f * rnd(q, 1), e = .25f + 1.0f * sqrtf(rnd(q, 2)), L = t.height * between(q, 3, .6f, 1.15f); vec3 o = vec3(cosf(a), 0, sinf(a)), s = vec3(-sinf(a), 0, cosf(a)), p = o * (.07f * rnd(q, 4)); u32 last = 0; int from = k.count(M);
+        for (int j : 0..=segs) { float u = (float)j / segs, el = 1.5708f - e * (.45f + .75f * u); vec3 d = o * cosf(el) + vec3(0, sinf(el), 0); vec3 nn = (vec3(0, .8f, 0) - o * .3f).norm(); float w = wide * (1 - .85f * u); u32 v = k.vtx(M, Vtx(p - s * w, nn, vec2(.35f, 1 - u), u * u * .6f)); k.vtx(M, Vtx(p + s * w, nn, vec2(.65f, 1 - u), u * u * .6f)); if (j) { k.tri(M, last, last + 1, v + 1); k.tri(M, last, v + 1, v); } last = v; p = p + d * (L / segs); }
+        k.dye(M, from, vec3(.30f, .255f, .105f) * between(q, 7, .7f, 1.2f)); }
+    k.foot = .1f;
+}
+int main() { recipe("vegetation/palm", "a date palm", palm_def, build_palm); recipe("vegetation/drybush", "a low bush of the desert, nearly leafless", dry_def, build_dry); recipe("vegetation/dunegrass", "a tussock of dune grass", blades_def, build_blades); }

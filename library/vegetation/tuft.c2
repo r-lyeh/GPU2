@@ -1,0 +1,23 @@
+// vegetation/tuft: grasses, meadow flowers, bilberries and corn: a painted tuft (core/foliage) on three cards that cross, each leaning a little. The flowers are those of late summer in the Ore Mountains: knapweed, harebell, yarrow, goldenrod.
+#import "core/kit"
+struct Tuft { char what[24]; float height [[clamp(.1f, 2.5f)]]; float wide [[clamp(.1f, 2.5f)]]; };
+Tuft def = {"grass", .55f, .70f};
+void build(Kit *k, Tuft *t) {
+    bool far = k.detail < .2f; int planes = far ? 2 : 3, segs = far ? 1 : 2; float H = t.height * between(k.seed, 1, .9f, 1.1f), W0 = t.wide * between(k.seed, 2, .9f, 1.1f), to = 6.28f * rnd(k.seed, 3); const char *mat = strdup(f"tuft/{t.what}");
+    for (int i : 0..planes) {
+        float a = to + PI * i / planes, lean = i == 1 ? -.22f : .22f; vec3 d = vec3(cosf(a), 0, sinf(a)), s = vec3(-d.z, 0, d.x); u32 last = 0;
+        for (int j : 0..=segs) {
+            float v = (float)j / segs, W = W0 * (.42f + .58f * sqrtf(v)); vec3 c = s * ((lean * v + .06f) * W0) + vec3(0, H * v, 0), n = (vec3(0, 1, 0) + s * (lean > 0 ? .25f : -.25f)).norm();
+            u32 e = k.vtx(mat, Vtx(c - d * (W * .5f), (n - d * .3f).norm(), vec2(0, 1 - v), v * v * .8f)); k.vtx(mat, Vtx(c + d * (W * .5f), (n + d * .3f).norm(), vec2(1, 1 - v), v * v * .8f));
+            if (j) { k.tri(mat, last, last + 1, e + 1); k.tri(mat, last, e + 1, e); }
+            last = e;
+        }
+    }
+    k.foot = .05f;
+}
+int main() {
+    recipe("vegetation/tuft", "a tuft of grass or flowers", def, build);
+    preset("sedge", "{what: 'sedge', height: .75, wide: .75}"); preset("knapweed", "{what: 'knapweed', height: .68, wide: .72}"); preset("harebell", "{what: 'harebell', height: .48, wide: .55}"); preset("yarrow", "{what: 'yarrow', height: .62, wide: .65}");
+    preset("goldenrod", "{what: 'goldenrod', height: .72, wide: .66}"); preset("daisy", "{what: 'daisy', height: .55, wide: .62}"); preset("buttercup", "{what: 'buttercup', height: .50, wide: .60}"); preset("poppy", "{what: 'poppy', height: .58, wide: .60}"); preset("campion", "{what: 'campion', height: .62, wide: .58}"); preset("marigold", "{what: 'marigold', height: .40, wide: .70}"); preset("forget", "{what: 'forget', height: .36, wide: .55}");
+    preset("flax", "{what: 'flax', height: .62, wide: .62}"); preset("bilberry", "{what: 'bilberry', height: .38, wide: .75}"); preset("rye", "{what: 'rye', height: 1.45, wide: .95}"); preset("oats", "{what: 'oats', height: 1.05, wide: .95}");
+}

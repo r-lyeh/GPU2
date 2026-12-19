@@ -1,0 +1,40 @@
+// scene/lace: the net that foam wears down to, as a square that repeats (src/gpu.c, r__make_stones; water_px.glsl, foam_lace):
+//   c2 -O3 -Ilibrary library/scene/lace.c2 assets/lace.bin
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <math.h>
+static float ms_h(int x, int y, int n, int salt) { x = ((x % n) + n) % n + salt; y = ((y % n) + n) % n + salt; uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u; h = (h ^ (h >> 13)) * 1274126177u; return (float)((h ^ (h >> 16)) & 0xffffffu) / 16777216.0f; }
+static float ms_noise(float x, float y, int n, int salt) { const int i = (int)floorf(x), j = (int)floorf(y); float f = x - (float)i, g = y - (float)j; f = f * f * (3.0f - 2.0f * f); g = g * g * (3.0f - 2.0f * g); const float a = ms_h(i, j, n, salt), b = ms_h(i + 1, j, n, salt), c = ms_h(i, j + 1, n, salt), d = ms_h(i + 1, j + 1, n, salt); return (a + (b - a) * f) * (1.0f - g) + (c + (d - c) * f) * g; }
+// layer 3: the lace of foam: 8 m of three nets of threads, the cells of each lying whole in a cell of the larger one (an idea of github.com/xikhar/shadeland, MIT). rgb: how far (m / 0.32) from the threads of the small, the middle
+// and the large net, with every hole rounded: a place only counts as open when a disc fits round it. So where threads meet they swell into webs, and a net can be worn through by a level alone, the small holes first
+static void lc_edt(const float *f, float *o, int n, int *v, float *z) {      // the squared distance to the nearest 0 along a row (Felzenszwalb)
+    int k = 0; v[0] = 0; z[0] = -1e20f; z[1] = 1e20f;
+    for (int q = 1; q < n; q++) { float s = 0; for (;;) { s = ((f[q] + (float)(q * q)) - (f[v[k]] + (float)(v[k] * v[k]))) / (float)(2 * q - 2 * v[k]); if (s > z[k] || k == 0) break; k--; } if (s <= z[k]) { v[k] = q; z[k] = k ? s : -1e20f; } else { k++; v[k] = q; z[k] = s; } z[k + 1] = 1e20f; }
+    k = 0; for (int q = 0; q < n; q++) { while (z[k + 1] < (float)q) k++; const float d = (float)(q - v[k]); o[q] = d * d + f[v[k]]; } }
+static void lc_dist(float *a, int N) {      // a: 0 or large; to distances in texels, over the edges
+    enum { P = 96 }; const int M = N + 2 * P; float *f = (float *)malloc((size_t)M * 3 * sizeof(float)), *o = f + M, *z = (float *)malloc(((size_t)M + 1) * sizeof(float)); int *v = (int *)malloc((size_t)M * sizeof(int));
+    for (int e = 0; e < 2; e++) for (int j = 0; j < N; j++) { const int st = e ? 1 : N, b = e ? j * N : j; for (int i = 0; i < M; i++) f[i] = a[b + ((i - P + N) % N) * st]; lc_edt(f, o, M, v, z); for (int i = 0; i < N; i++) a[b + i * st] = o[i + P]; }
+    for (int i = 0; i < N * N; i++) a[i] = sqrtf(a[i]); free(f); free(z); free(v); }
+static void lc_make(uint8_t *px, int N) {
+    static const int C[3] = { 30, 15, 7 }; static const float DISC[3] = { 0.050f, 0.095f, 0.19f }; const float TX = 8.0f / (float)N; int *id = (int *)malloc((size_t)N * (size_t)N * sizeof(int)); float *d = (float *)malloc((size_t)N * (size_t)N * sizeof(float)); if (!id || !d) { free(id); free(d); return; }
+    for (int l = 0; l < 3; l++) {
+        #pragma omp parallel for
+        for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) {
+            float u = ((float)x + 0.5f) / (float)N, v = ((float)y + 0.5f) / (float)N; u += 0.012f * (ms_noise(u * 16.0f, v * 16.0f, 16, 41) - 0.5f) + 0.005f * (ms_noise(u * 48.0f, v * 48.0f, 48, 43) - 0.5f); v += 0.012f * (ms_noise(u * 16.0f, v * 16.0f, 16, 47) - 0.5f) + 0.005f * (ms_noise(u * 48.0f, v * 48.0f, 48, 53) - 0.5f); int own = 0;
+            for (int k = 0; k <= l; k++) { const int n = C[k], i = (int)floorf(u * (float)n), j = (int)floorf(v * (float)n); float best = 9.0f, bu = u, bv = v; for (int b = -2; b <= 2; b++) for (int a = -2; a <= 2; a++) { const float su = ((float)(i + a) + 0.12f + 0.76f * ms_h(i + a, j + b, n, 500 + k)) / (float)n, sv = ((float)(j + b) + 0.12f + 0.76f * ms_h(i + a, j + b, n, 600 + k)) / (float)n, q = (su - u) * (su - u) + (sv - v) * (sv - v); if (q < best) { best = q; bu = su; bv = sv; own = ((i + a) % n + n) % n + (((j + b) % n + n) % n) * n; } } u = bu; v = bv; }
+            id[y * N + x] = own;
+        }
+        for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) { const int a = id[y * N + x]; d[y * N + x] = a != id[y * N + (x + 1) % N] || a != id[((y + 1) % N) * N + x] ? 0.0f : 1e12f; }
+        lc_dist(d, N); const float R = DISC[l] / TX; for (int i = 0; i < N * N; i++) d[i] = d[i] > R ? 0.0f : 1e12f;      // (where the middle of a disc may lie)
+        float *e = (float *)malloc((size_t)N * (size_t)N * sizeof(float)); if (!e) break; memcpy(e, d, (size_t)N * (size_t)N * sizeof(float)); lc_dist(e, N);      // how far from there: over R it is thread
+        for (int i = 0; i < N * N; i++) d[i] = e[i] > 0.0f ? 1e12f : 0.0f; for (int i = 0; i < N * N; i++) d[i] = d[i] > 0.0f ? 0.0f : 1e12f; lc_dist(d, N);      // (inside: how deep)
+        for (int i = 0; i < N * N; i++) { const float m = (R - e[i] + d[i]) * TX / 0.32f + 0.25f; px[i * 4 + l] = (uint8_t)(fminf(fmaxf(m, 0.0f), 1.0f) * 255.0f + 0.5f); px[i * 4 + 3] = 255; } free(e);
+    }
+    free(id); free(d);
+}
+int main(int argc, char **argv) {
+    enum { N = 1024 }; const char *path = argc > 1 ? argv[1] : "assets/lace.bin"; uint8_t *px = (uint8_t *)malloc(N * N * 4), *o = (uint8_t *)malloc(N * N * 3); if (!px || !o) return 1; memset(px, 255, N * N * 4); lc_make(px, N);
+    for (int i = 0; i < N * N; i++) for (int c = 0; c < 3; c++) o[i * 3 + c] = px[i * 4 + c];
+    FILE *f = fopen(path, "wb"); if (!f) { printf("can't write %s\n", path); return 1; } fwrite("LAC1", 1, 4, f); fwrite(o, 1, N * N * 3, f); fclose(f); printf("lace: %d x %d texels\n", N, N); return 0; }

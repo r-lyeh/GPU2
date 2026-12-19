@@ -1,0 +1,69 @@
+// core/age: what years do to a thing that people built, whatever its recipe: nothing stays straight (walls lean, floors sink, beams warp), it is dark where little sky comes in, grass and small stones gather at its foot.
+// scene/flora.c2 calls it for everything that is built. A place is moved by where it is, not by what it belongs to, so nothing comes apart.
+#import "core/kit"
+#import "core/material"
+#import "farm/yard"
+
+struct Mid { u32 a, b, v; };
+// an edge by where its ends are, whichever comes first: two pieces that only touch have corners of their own
+u32 edge_id(vec3 a, vec3 b) { u32 h(vec3 p) { u32 x = (u32)(int)floorf(p.x * 400 + .5f) * 73856093u ^ (u32)(int)floorf(p.y * 400 + .5f) * 19349663u ^ (u32)(int)floorf(p.z * 400 + .5f) * 83492791u; return x ^ x >> 15; } u32 s = h(a) + h(b); s ^= s >> 13; return s ? s : 1; }
+// every edge longer than E cut in the middle, until none is: the shade below is kept at the corners of the triangles. (An edge is cut or not by its own length alone, so two neighbours agree.) Long thin things get by with fewer
+void split(Mesh *m, float E) {
+    for (int pass : 0..7) {
+        int nt = (int)m.i.count() / 3, cut = 0; u32 N = 1; while (N < (u32)nt * 4 + 16) N *= 2; Mid *at = calloc(N, sizeof(Mid)); array(u32) out = {};
+        // which edges are to be cut: asked for by any of the triangles that share it, and then it is cut in all of them. (Each by its own measure, a long wall's one half was cut and the other not: as it warped the two came apart, and daylight stood in the keep's walls as bright threads)
+        u32 *want = calloc(N, 4); for (int t : 0..nt) { vec3 p[3]; for (int e : 0..3) p[e] = m.v[m.i[t * 3 + e]].p; float l[3], most = 0, area = (p[1] - p[0]).cross(p[2] - p[0]).len(); for (int e : 0..3) { l[e] = (p[(e + 1) % 3] - p[e]).len(); most = fmaxf(most, l[e]); } float lim = area / fmaxf(most, 1e-6f) < .34f ? E * 2.4f : E; for (int e : 0..3) if (l[e] > lim) { u32 id = edge_id(p[e], p[(e + 1) % 3]), h = id & (N - 1); while (want[h] && want[h] != id) h = (h + 1) & (N - 1); want[h] = id; } }
+        for (int t : 0..nt) {
+            u32 q[3] = {m.i[t * 3], m.i[t * 3 + 1], m.i[t * 3 + 2]}, mid[3] = {0, 0, 0}; bool has[3]; int n = 0;
+            for (int e : 0..3) { { u32 id = edge_id(m.v[q[e]].p, m.v[q[(e + 1) % 3]].p), h = id & (N - 1); while (want[h] && want[h] != id) h = (h + 1) & (N - 1); has[e] = want[h] == id; } if (!has[e]) continue; n++; u32 x = q[e], y = q[(e + 1) % 3]; if (x > y) { u32 s = x; x = y; y = s; } u32 h = key(x, y) & (N - 1); while (at[h].b && (at[h].a != x || at[h].b != y)) h = (h + 1) & (N - 1);
+                if (!at[h].b) { Vtx p = m.v[x], r = m.v[y], o = {}; o.p = (p.p + r.p) * .5f; o.n = (p.n + r.n).norm(); o.uv = vec2((p.uv.x + r.uv.x) * .5f, (p.uv.y + r.uv.y) * .5f); o.wind = (p.wind + r.wind) * .5f; o.dye = (p.dye + r.dye) * .5f; at[h] = Mid(x, y, (u32)m.v.count()); m.v.push(o); } mid[e] = at[h].v; }
+            void put(array(u32) *o, u32 a, u32 b, u32 c) { o.push(a); o.push(b); o.push(c); }
+            if (!n) { put(&out, q[0], q[1], q[2]); continue; } cut++;
+            if (n == 3) { put(&out, q[0], mid[0], mid[2]); put(&out, mid[0], q[1], mid[1]); put(&out, mid[2], mid[1], q[2]); put(&out, mid[0], mid[1], mid[2]); continue; }
+            int s = 0; if (n == 1) { while (!has[s]) s++; put(&out, q[s], mid[s], q[(s + 2) % 3]); put(&out, mid[s], q[(s + 1) % 3], q[(s + 2) % 3]); continue; }
+            while (has[(s + 2) % 3]) s++; put(&out, mid[s], q[(s + 1) % 3], mid[(s + 1) % 3]); put(&out, q[s], mid[s], mid[(s + 1) % 3]); put(&out, q[s], mid[(s + 1) % 3], q[(s + 2) % 3]);      // (edges s and s + 1 are cut)
+        }
+        free(at); free(want); m.i = out; if (!cut) break;
+    }
+}
+vec3 drift(vec3 p, u32 q) {                                 // how far the years have moved what is at p (m, about 1 at most: times the amount)
+    vec3 a = p * .18f + vec3(31, 17, 23); return vec3(noise(a, q) - .5f, (noise(a, q + 1) - .5f) * .8f, noise(a, q + 2) - .5f) * 2;      // (long waves only: where two skins lie close, one with fewer corners would come through the other)
+}
+[[export]] struct Age { float bend; bool seam, stands; float weeds; };      // bend: how far things have moved (m). seam: it joins others at both ends of its x, and stays put there. stands: on the ground, at y = 0. weeds: how much grows at its foot (0..1)
+[[export]] void age(Kit *k, Age *g, float E, bool fine) {
+    float lo = 1e9f, hi = -1e9f; for (Mesh *m : k.mesh) if (!material(m.mat).two_sided) for (Vtx *v : m.v) { lo = fminf(lo, v.p.x); hi = fmaxf(hi, v.p.x); }
+    for (Mesh *m : k.mesh) {
+        if (material(m.mat).two_sided) continue; for (int pass : 0..2) for (int t = 0; t + 2 < (int)m.i.count(); t += 3) { float d = 0; for (int e : 0..3) d = fminf(d, m.v[m.i[t + e]].wind); if (d < 0) for (int e : 0..3) if (m.v[m.i[t + e]].wind >= 0) m.v[m.i[t + e]].wind = d; }      // (a face is in a room or it is not)
+        split(m, E); if (g.bend <= 0) continue; int n = (int)m.v.count();
+        for (int i : 0..n) { Vtx *v = &m.v[i]; float w = g.bend * (g.seam ? smooth(0, 1.0f, fminf(v.p.x - lo, hi - v.p.x)) : 1), e = .06f; vec3 d = drift(v.p, 77), t = vec3(drift(v.p + vec3(e, 0, 0), 77).dot(v.n), drift(v.p + vec3(0, e, 0), 77).dot(v.n), drift(v.p + vec3(0, 0, e), 77).dot(v.n)) - vec3(1, 1, 1) * d.dot(v.n); t = t * (1 / e); t = t - v.n * t.dot(v.n); if (g.stands) d.y *= smooth(.10f, 1.6f, v.p.y); v.p = v.p + d * w; v.n = (v.n - t * (w * 1.6f)).norm(); }
+    }
+}
+// ---- the sky that each corner sees, among what is within some steps of it: in a grid of filled cells
+[[export]] struct Full { vec3 lo; float c; int nx, ny, nz; u8 *d; };
+[[export]] Full full(Kit *k) {
+    vec3 lo = vec3(1e9f, 1e9f, 1e9f), hi = vec3(-1e9f, -1e9f, -1e9f); for (Mesh *m : k.mesh) for (Vtx *v : m.v) { lo = vec3(fminf(lo.x, v.p.x), fminf(lo.y, v.p.y), fminf(lo.z, v.p.z)); hi = vec3(fmaxf(hi.x, v.p.x), fmaxf(hi.y, v.p.y), fmaxf(hi.z, v.p.z)); }
+    vec3 s = hi - lo; float c = fmaxf(.13f, fmaxf(s.x, fmaxf(s.y, s.z)) / 280); Full f = {lo - vec3(c, c, c), c, (int)(s.x / c) + 4, (int)(s.y / c) + 4, (int)(s.z / c) + 4, NULL}; f.d = calloc((size_t)f.nx * f.ny * f.nz, 1);
+    for (Mesh *m : k.mesh) { if (material(m.mat).two_sided) continue; for (int t = 0; t + 2 < (int)m.i.count(); t += 3) { vec3 a = m.v[m.i[t]].p, b = m.v[m.i[t + 1]].p - a, e = m.v[m.i[t + 2]].p - a; int n = (int)(fmaxf(b.len(), fmaxf(e.len(), (b - e).len())) / (c * .6f)) + 1; for (int i : 0..=n) for (int j : 0..=n - i) { vec3 p = (a + b * ((float)i / n) + e * ((float)j / n) - f.lo) * (1 / c); f.d[((int)p.z * f.ny + (int)p.y) * f.nx + (int)p.x] = 1; } } }
+    return f;
+}
+bool taken(Full *f, vec3 p) { p = (p - f.lo) * (1 / f.c); int x = (int)p.x, y = (int)p.y, z = (int)p.z; return p.x >= 0 && p.y >= 0 && p.z >= 0 && x < f.nx && y < f.ny && z < f.nz && f.d[(z * f.ny + y) * f.nx + x]; }
+[[export]] float sky_at(Full *f, vec3 p, vec3 n, bool stands) {      // 0..1
+    enum { RAYS = 26 }; float R = 2.6f, sum = 0; vec3 u = n.side(), v = n.cross(u), o = p + n * (f.c * 1.9f);
+    for (int i : 0..RAYS) { float r = sqrtf(((float)i + .5f) / RAYS), a = 2.39996f * i, open = 1; vec3 d = u * (r * cosf(a)) + v * (r * sinf(a)) + n * sqrtf(1 - r * r), at = o + (u * (.7549f * (i + 1) - floorf(.7549f * (i + 1)) - .5f) + v * (.5698f * (i + 1) - floorf(.5698f * (i + 1)) - .5f)) * (f.c * 2.6f);      // (each ray from another place near by: a slanting roof is stairs in this grid, and its shade was drawn in stairs on the gable)
+        for (float t = 0; t < R; t += f.c * .8f) if (taken(f, at + d * t)) { open = .85f * powf(t / R, .8f); break; } sum += open; }
+    float s = sum / RAYS; if (stands) s *= mixf(.50f, 1, smooth(-.10f, .75f, p.y)); return s;
+}
+// what grows and lies along the foot of its walls, where nobody mows and nobody sweeps
+[[export]] void weeds(Kit *k, Full *f, float much, u32 q) {
+    array(vec3) P = {}, N = {}; 
+    for (Mesh *m : k.mesh) { Material *mt = material(m.mat); if (mt.two_sided) continue; for (int t = 0; t + 2 < (int)m.i.count(); t += 3) {
+        Vtx *v[3] = {&m.v[m.i[t]], &m.v[m.i[t + 1]], &m.v[m.i[t + 2]]}; if (v[0].wind < 0 || fabsf(v[0].n.y) > .5f) continue; vec3 x[3]; int n = 0; float y = .05f; for (int e : 0..3) { vec3 a = v[e].p, b = v[(e + 1) % 3].p; if ((a.y < y) != (b.y < y) && n < 3) x[n++] = a + (b - a) * ((y - a.y) / (b.y - a.y)); } if (n != 2) continue;
+        float L = (x[1] - x[0]).len(); vec3 out = v[0].n; out.y = 0; out = out.norm(); u32 s = key(q, (u32)P.count() * 7 + (u32)t); int c = (int)(L / .16f + rnd(s, 1)); for (int i : 0..c) { vec3 p = x[0] + (x[1] - x[0]) * rnd(s, 2 + (u32)i); p.y = 0; if (taken(f, p + out * .30f + vec3(0, .35f, 0)) || (taken(f, p + out * .34f + vec3(0, .02f, 0)) && taken(f, p + out * .62f + vec3(0, .02f, 0)))) continue; P.push(p); N.push(out); } } }
+    for (int i : 0..(int)P.count()) {
+        u32 s = key(q, 5000 + (u32)i); vec3 p = P[i], o = N[i]; float g = noise(vec3(p.x * .8f + 40, 3, p.z * .8f + 40), q) * .7f + noise(vec3(p.x * 2.6f + 40, 9, p.z * 2.6f + 40), q + 1) * .3f, thick = smooth(.62f - .34f * much, .86f - .34f * much, g); if (rnd(s, 1) > thick) { if (rnd(s, 2) < .10f) { float r = between(s, 3, .035f, .10f); stone(k, rnd(s, 4) < .5f ? "stone/wall" : "stone/pale", p + o * between(s, 5, .08f, .45f) + vec3(0, r * .3f, 0), vec3(r * 1.3f, r * .8f, r), s, .4f); } continue; }
+        float H = between(s, 6, .16f, .34f) * (.7f + .9f * thick); vec3 c = p + o * between(s, 7, .02f, .20f), al = vec3(-o.z, 0, o.x); bool dock = rnd(s, 8) < .10f; const char *m = rnd(s, 9) < .22f ? "weed/dry" : "weed";
+        for (int b : 0..dock ? 5 : 6) { u32 w = key(s, 20 + (u32)b); vec3 r = c + al * between(w, 1, -.11f, .11f) + o * between(w, 2, -.03f, .09f) + vec3(0, -.10f, 0), lean = al * between(w, 3, -.45f, .45f) + o * between(w, 4, -.05f, .55f); float h = H * between(w, 5, .6f, 1.15f) * (dock ? .8f : 1), wd = dock ? .055f : .016f; vec3 a = al * cosf((float)b) + o * sinf((float)b), t = r + vec3(0, h + .10f, 0) + lean * h, n = (o * .5f + vec3(0, 1, 0)).norm(), mid = r + (t - r) * .55f + vec3(0, h * .08f, 0);
+            u32 j = k.vtx(m, Vtx(r - a * (wd * .7f), n, vec2(0, 1), 0)); k.vtx(m, Vtx(r + a * (wd * .7f), n, vec2(1, 1), 0)); k.vtx(m, Vtx(mid + a * wd, n, vec2(1, .45f), .10f)); k.vtx(m, Vtx(mid - a * wd, n, vec2(0, .45f), .10f)); k.vtx(m, Vtx(t, n, vec2(.5f, 0), .3f)); k.tri(m, j, j + 1, j + 2); k.tri(m, j, j + 2, j + 3); k.tri(m, j + 3, j + 2, j + 4); }
+        if (!dock && rnd(s, 10) < .05f) stone(k, "paint/yellow", c + vec3(0, H * .8f, 0), vec3(.022f, .012f, .022f), s, .1f);
+    }
+}

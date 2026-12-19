@@ -1,0 +1,99 @@
+// farm/dress: what people hang on their houses and leave beside them, and what grows up them: shutters, ivy, places where the lime has come off, firewood under the eaves, a rain barrel, pots by the door;
+// and for the yard: a washing line, a kitchen garden, straw hives on a bench, a woodpile, tubs and baskets. Houses call the first ones for themselves; the others are things of their own (src/ways.c puts them out).
+#import "core/kit"
+
+vec3 dr_up = vec3(0, 1, 0);
+void leafcard(Kit *k, const char *m, vec3 c, vec3 u, vec3 v, vec3 n, float wind) {
+    u32 a = k.vtx(m, Vtx(c - u - v, n, vec2(0, 1), wind)); k.vtx(m, Vtx(c + u - v, n, vec2(1, 1), wind)); k.vtx(m, Vtx(c + u + v, n, vec2(1, 0), wind)); k.vtx(m, Vtx(c - u + v, n, vec2(0, 0), wind)); k.tri(m, a, a + 1, a + 2); k.tri(m, a, a + 2, a + 3);
+}
+// the glass of a window with a room behind it (shaders/room.glsl): a the lower corner, al along the wall, w x h. Where on it one is stands in its uv: x from the middle (12 and more: no other glass has that), y from the sill, and 2 for each of four rooms
+[[export]] void pane(Kit *k, vec3 a, vec3 al, float w, float h, u32 q) {
+    vec3 n = al.cross(vec3(0, 1, 0)), u = vec3(0, h, 0), b = a + al * w; float r = 2 * (float)pick(q, 77, 0, 3); const char *m = "house/glass";
+    u32 i = k.vtx(m, Vtx(a, n, vec2(12 - w / 2, r), 0)); k.vtx(m, Vtx(b, n, vec2(12 + w / 2, r), 0)); k.vtx(m, Vtx(b + u, n, vec2(12 + w / 2, r + h), 0)); k.vtx(m, Vtx(a + u, n, vec2(12 - w / 2, r + h), 0)); k.tri(m, i, i + 1, i + 2); k.tri(m, i, i + 2, i + 3);
+}
+// the same for a window that is set on a wall: x, z its middle, y its sill, yaw as a box's; it looks the way the box's +z does
+[[export]] void panebox(Kit *k, float x, float z, float w, float h, float y, float yaw, u32 q) { vec3 al = vec3(cosf(yaw), 0, -sinf(yaw)), out = vec3(sinf(yaw), 0, cosf(yaw)); pane(k, vec3(x, y, z) + out * .035f - al * (w / 2), al, w, h, q); }
+// two leaves of planks beside a window, open: c the middle of its sill, al along the wall, out from it; ajar: one of them has swung half to
+[[export]] void shutters(Kit *k, vec3 c, vec3 al, vec3 out, float w, float h, const char *m, bool ajar) {
+    if (!k.has(.3f)) return;
+    for (int s : 0..2) {
+        float g = s ? 1 : -1, a = ajar && s ? .95f : .10f, L = w * .5f; vec3 d = al * (g * cosf(a)) + out * sinf(a), hinge = c + al * (g * (w * .5f + .03f)) + out * .05f, mid = hinge + d * (L * .5f); float yaw = atan2f(-d.z, d.x);
+        k.box(m, mid.x, mid.z, L, .035f, h, c.y, yaw); vec3 f = d.cross(dr_up) * (d.cross(dr_up).dot(out) > 0 ? .026f : -.026f); for (int e : 0..2) k.box("wood/dark", mid.x + f.x, mid.z + f.z, L - .04f, .03f, .07f, c.y + h * (e ? .78f : .14f), yaw);
+    }
+}
+// ivy on a wall, from the ground up: p its foot, al along, out from the wall, w wide, h high. It goes up in arms that part, thick below
+[[export]] void ivy(Kit *k, vec3 p, vec3 al, vec3 out, float w, float h, u32 q) {
+    if (!k.has(.3f)) { for (int i : 0..5) { float x = bell(q, 5 + (u32)i) * w * .3f, y = h * (.12f + .17f * i); leafcard(k, "leaf/ivy", p + al * x + dr_up * y + out * .10f, al * (w * .34f * (1 - .10f * i)), dr_up * (h * .16f), (out + dr_up * .3f).norm(), 0); } return; }
+    for (int arm : 0..6) {
+        u32 s = key(q, 100 + (u32)arm); float x = between(s, 1, -.32f, .32f) * w, y = -.05f, dx = between(s, 2, -.35f, .35f), top = h * between(s, 3, .40f, 1.05f); vec3 last = p + al * x + out * .02f;
+        for (int i : 0..26) {
+            u32 t = key(s, 10 + (u32)i); if (y > top) break; dx = dx * .8f + .30f * bell(t, 1); x += dx * .17f; y += between(t, 2, .10f, .20f); if (fabsf(x) > w * .55f) dx = -dx; vec3 c = p + al * x + dr_up * y + out * .03f;
+            if (y < h * .5f && !(i & 1)) { Ring r[2] = {Ring(last, .016f * (1 - y / h), 0), Ring(c, .013f * (1 - y / h), 0)}; k.tube("bark/dark", r, 2, 3); last = c; }
+            int n = y < top * .5f ? 3 : 2; for (int j : 0..n) { u32 l = key(t, 40 + (u32)j); float sz = between(l, 1, .11f, .19f) * (1.15f - .45f * y / top), a = between(l, 2, -.8f, .8f); vec3 o = c + al * (between(l, 3, -.20f, .20f)) + dr_up * between(l, 4, -.12f, .12f) + out * between(l, 5, .03f, .12f), u = al * cosf(a) + dr_up * sinf(a), v = dr_up * cosf(a) - al * sinf(a), nn = (out + al * between(l, 6, -.6f, .6f) + dr_up * between(l, 7, -.1f, .7f)).norm(); u = (u - nn * u.dot(nn)).norm(); v = (v - nn * v.dot(nn)).norm(); leafcard(k, "leaf/ivy", o, u * sz, v * sz, nn, 0); }
+        }
+    }
+}
+// where the lime has come off a wall the stones look out: c its middle, r how far it reaches
+[[export]] void bare(Kit *k, const char *m, vec3 c, vec3 al, vec3 out, float rx, float ry, u32 q) {
+    if (!k.has(.3f)) return; enum { N = 11 }; vec3 o = c + out * .018f; vec2 uv(vec3 p, vec3 al) { return vec2(p.dot(al), -p.y); } u32 v = k.vtx(m, Vtx(o, out, uv(o, al), 0)), a = 0;
+    for (int i : 0..N) { float t = 2 * PI * i / N, r = between(q, 3 + (u32)i, .55f, 1.05f); vec3 p = o + al * (cosf(t) * rx * r) + dr_up * (sinf(t) * ry * r); a = k.vtx(m, Vtx(p, out, uv(p, al), 0)); (void)a; } bool flip = al.cross(dr_up).dot(out) < 0; for (int i : 0..N) { u32 x = v + 1 + (u32)i, y = v + 1 + (u32)((i + 1) % N); if (flip) k.tri(m, v, y, x); else k.tri(m, v, x, y); }
+}
+// firewood stacked against a wall: p the middle of its foot
+[[export]] void woodstack(Kit *k, vec3 p, vec3 al, vec3 out, float len, float h, u32 q) {
+    float yaw = atan2f(-al.z, al.x), d = .42f; vec3 m = p + out * (d * .5f + .04f); if (!k.has(.3f)) { k.box("wood/weathered", m.x, m.z, len, d, h, p.y, yaw); return; }
+    k.box("stone/gap", m.x - out.x * .03f, m.z - out.z * .03f, len - .10f, d - .10f, h - .08f, p.y, yaw); float r0 = .062f; int rows = (int)(h / (r0 * 1.78f)), n = (int)(len / (r0 * 2.05f));
+    for (int j : 0..rows) for (int i : 0..n) { u32 s = key(q, (u32)(j * 97 + i)); float r = r0 * between(s, 1, .72f, 1.12f), x = -len * .5f + r0 + (i + (j & 1 ? .5f : 0)) * r0 * 2.05f; if (x > len * .5f - r0 * .5f || (j == rows - 1 && rnd(s, 2) < .35f)) continue; vec3 c = p + al * x + dr_up * (r0 + j * r0 * 1.78f) + out * (d + .05f + .05f * bell(s, 3)); const char *b = rnd(s, 4) < .7f ? "bark/dark" : "bark/birch";
+        u32 v = k.vtx("wood/cut", Vtx(c, out, vec2(.5f, .5f), 0)); for (int e : 0..6) { float t = PI / 3 * e + rnd(s, 5) * 2; vec3 o = al * cosf(t) + dr_up * sinf(t); k.vtx("wood/cut", Vtx(c + o * r, (out + o * .4f).norm(), vec2(.5f, .5f), 0)); } for (int e : 0..6) k.tri("wood/cut", v, v + 1 + (u32)e, v + 1 + (u32)((e + 1) % 6)); for (int e : 0..6) k.tri("wood/cut", v, v + 1 + (u32)((e + 1) % 6), v + 1 + (u32)e);
+        if (j == rows - 1 || i == 0 || i == n - 1) { Ring g[2] = {Ring(c - out * .01f, r, 0), Ring(c - out * (d + .02f), r, 0)}; k.tube(b, g, 2, 6); } }
+}
+void hoops(Kit *k, const char *wood, float x, float z, float y, float r, float h, bool open_) {      // a barrel or a tub
+    int n = k.seg(14, 6); vec2 p[6] = {vec2(.02f, 0), vec2(r * .84f, 0), vec2(r, h * .35f), vec2(r, h * .66f), vec2(r * .86f, h), vec2(r * .86f - .03f, h)}; k.lathe(wood, p, 6, x, z, y, n); if (!open_) { vec2 l[2] = {vec2(r * .84f, h - .03f), vec2(.01f, h - .03f)}; k.lathe(wood, l, 2, x, z, y, n); } else { vec2 l[2] = {vec2(r * .82f, h * .86f), vec2(.01f, h * .86f)}; k.lathe("water/dark", l, 2, x, z, y, n); }
+    if (k.has(.3f)) for (float f : (float[]){.14f, .78f}) { vec2 b[2] = {vec2(r * .985f, 0), vec2(r * .985f, .045f)}; k.lathe("metal/cast_iron", b, 2, x, z, y + h * f, n); }
+}
+[[export]] void rainbarrel(Kit *k, vec3 p) { hoops(k, "wood/weathered", p.x, p.z, p.y, .34f, .88f, true); }
+[[export]] void pots(Kit *k, vec3 p, vec3 al, int n, u32 q) {
+    if (!k.has(.3f)) return; for (int i : 0..n) { u32 s = key(q, 30 + (u32)i); float r = between(s, 1, .09f, .15f), h = r * between(s, 2, 1.4f, 2.0f); vec3 c = p + al * (.34f * i + .05f * bell(s, 3)); vec2 u[4] = {vec2(r * .7f, 0), vec2(r, h * .85f), vec2(r * 1.1f, h), vec2(.01f, h * .92f)}; k.lathe("paint/clay", u, 4, c.x, c.z, c.y, 9);
+        for (int j : 0..5) { float a = 1.26f * j + rnd(s, 5) * 6; vec3 o = vec3(cosf(a), 0, sinf(a)); float z = r * 1.3f; leafcard(k, "leaf/beech", c + dr_up * (h + z * .7f) + o * (r * .5f), o.cross(dr_up) * z, (dr_up + o * .5f).norm() * z, (o + dr_up).norm(), .2f); } if (rnd(s, 6) < .6f) leafcard(k, rnd(s, 7) < .5f ? "blossom/white" : "blossom/pink", c + dr_up * (h + r * 2.0f), vec3(r, 0, 0), vec3(0, r * .3f, r), dr_up, .3f); }
+}
+// ---- things for the yard
+struct Washing { float length [[clamp(2, 12)]]; int sheets [[clamp(1, 9)]]; }; Washing wash_def = {5.4f, 5};
+void build_washing(Kit *k, Washing *w) {      // two posts with a prop between, a line, and what was washed this morning
+    float L = w.length, H = 1.95f; for (int e : 0..2) { float x = (e ? .5f : -.5f) * L; k.box("wood/weathered", x, 0, .10f, .10f, H + .35f + .5f, -.5f); k.box("wood/weathered", x, 0, .08f, .60f, .07f, H + .16f); } float Y(float t, float H) { return H - .16f * 4 * t * (1 - t); }
+    Ring r[7]; for (int i : 0..7) { float t = i / 6.f; r[i] = Ring(vec3((t - .5f) * L, Y(t, H) + .16f, 0), .012f, 0); } k.tube("stalk", r, 7, 3); static const char *C[4] = {"cloth/linen", "cloth/linen", "cloth/blue", "cloth/red"}; float at = .06f;
+    for (int i : 0..w.sheets) { u32 q = key(k.seed, 20 + (u32)i); float wd = between(q, 1, .09f, .19f), h = between(q, 2, .55f, 1.15f); if (at + wd > .96f) break; const char *m = C[pick(q, 3, 0, 3)]; enum { NX = 4, NY = 3 }; u32 v = 0; for (int y : 0..=NY) for (int x : 0..=NX) { float t = at + wd * x / NX, d = (float)y / NY; vec3 p = vec3((t - .5f) * L, Y(t, H) + .15f - h * d, .10f * sinf(x * 2.1f + i) * d + .05f * d); u32 j = k.vtx(m, Vtx(p, vec3(.35f * cosf(x * 2.1f + i) * d, .1f, 1).norm(), vec2(t * L, d * h), .55f * d)); if (!x && !y) v = j; }
+        for (int y : 0..NY) for (int x : 0..NX) { u32 a = v + (u32)(y * (NX + 1) + x); k.tri(m, a, a + NX + 1, a + NX + 2); k.tri(m, a, a + NX + 2, a + 1); } at += wd + between(q, 4, .015f, .05f); }
+    k.foot = .3f;
+}
+struct Plot { float length [[clamp(3, 14)]]; float width [[clamp(2, 12)]]; }; Plot plot_def = {8.6f, 6.4f};
+void build_plot(Kit *k, Plot *p) {      // a kitchen garden: a woven fence round it, cabbages and leeks in rows, beans up their poles
+    float L = p.length, W = p.width; bool fine = k.has(.3f); u32 q = k.seed;
+    for (int s : 0..4) { float a = PI / 2 * s, l = s & 1 ? W : L, d = (s & 1 ? L : W) * .5f; vec3 x = vec3(cosf(a), 0, -sinf(a)), z = vec3(sinf(a), 0, cosf(a)); int n = (int)(l / .62f); for (int i : 0..n) { if (s == 0 && (i == n / 2 || i == n / 2 + 1)) continue; float u0 = -l / 2 + l * i / n, u1 = u0 + l / n; vec3 c = x * ((u0 + u1) / 2) + z * d; if (!fine) { k.box("wood/weathered", c.x, c.z, l / n, .05f, .95f, -.25f, a); continue; }
+            vec3 e = x * u0 + z * d; k.box("wood/dark", e.x, e.z, .05f, .05f, 1.05f + .12f * rnd(q, (u32)(s * 50 + i)), -.30f, a); for (int j : 0..7) { float b = (i + j) & 1 ? .035f : -.035f; vec3 m = c + z * b; k.box(j % 3 ? "wood/weathered" : "wood/dark", m.x, m.z, l / n + .03f, .03f, .070f, .02f + .098f * j, a); } } }
+    for (int r : 0..5) { float z = -W / 2 + .95f + (W - 1.9f) * r / 4; int kind = (r + (int)(q & 3)) % 4, n = (int)((L - 1.4f) / (kind == 0 ? .52f : kind == 1 ? .26f : .60f)); for (int i : 0..n) { u32 s = key(q, (u32)(500 + r * 60 + i)); if (rnd(s, 9) < .08f) continue; float x = -L / 2 + .7f + (L - 1.4f) * (i + .5f) / n + .04f * bell(s, 1), g = between(s, 2, .75f, 1.15f); vec3 c = vec3(x, .02f, z + .04f * bell(s, 3));
+            if (kind == 0) { int m = fine ? 5 : 2; for (int j : 0..m) { float a = 1.2566f * j + 6 * rnd(s, 4), t = .16f * g; vec3 o = vec3(cosf(a), 0, sinf(a)); leafcard(k, "leaf/cabbage", c + o * (t * .75f) + dr_up * (t * .55f), o.cross(dr_up) * t, (o * .85f + dr_up * .55f) * t, (dr_up * 1.2f - o * .3f).norm(), .05f); } if (fine) { vec2 h[4] = {vec2(.075f * g, 0), vec2(.105f * g, .07f * g), vec2(.07f * g, .15f * g), vec2(.005f, .17f * g)}; k.lathe("leaf/heart", h, 4, c.x, c.z, .05f, 7); } }
+            else if (kind == 1) { for (int j : 0..(fine ? 4 : 1)) { float a = 1.57f * j + rnd(s, 4), h = .42f * g; vec3 o = vec3(cosf(a), 0, sinf(a)), b = c + dr_up * .02f, t = b + dr_up * h + o * (h * .45f), sd = o.cross(dr_up) * .022f; u32 v = k.vtx("weed", Vtx(b - sd, (o + dr_up).norm(), vec2(0, 1), 0)); k.vtx("weed", Vtx(b + sd, (o + dr_up).norm(), vec2(1, 1), 0)); k.vtx("weed", Vtx(t, (o + dr_up).norm(), vec2(.5f, 0), .25f)); k.tri("weed", v, v + 1, v + 2); } }
+            else if (kind == 2) { if (fine) for (int j : 0..2) { Ring g2[2] = {Ring(c + vec3(0, -.1f, j ? .26f : -.26f), .014f, 0), Ring(c + vec3(.02f, 1.95f, j ? -.05f : .05f), .010f, 0)}; k.tube("wood/pale", g2, 2, 3); } for (int j : 0..(fine ? 7 : 3)) { float y = .15f + (fine ? .25f : .6f) * j, t = fine ? .15f : .28f, sg = j & 1 ? 1 : -1; leafcard(k, "leaf/beech", c + vec3(.05f * bell(s, 10 + (u32)j), y, sg * .22f * (1 - y / 2)), vec3(t, 0, .05f), vec3(0, t, 0), vec3(.2f, .5f, sg).norm(), .15f); } }
+            else { for (int j : 0..(fine ? 4 : 2)) { float a = 1.57f * j + 3 * rnd(s, 4), t = .13f * g; vec3 o = vec3(cosf(a), 0, sinf(a)); leafcard(k, "needle/fern", c + o * t + dr_up * (t * .9f), o.cross(dr_up) * (t * .7f), (o * .7f + dr_up * .8f) * t, (dr_up - o * .2f).norm(), .1f); } } } }
+    k.foot = .4f;
+}
+struct Hives { int n [[clamp(1, 7)]]; }; Hives hive_def = {4};
+void build_hives(Kit *k, Hives *h) {      // straw hives on a plank, a board over them against the rain
+    float L = h.n * .62f; k.box("wood/weathered", 0, 0, L + .2f, .52f, .06f, .42f); for (int e : 0..2) k.box("wood/dark", (e ? .5f : -.5f) * (L - .1f), 0, .10f, .46f, .72f, -.30f); int s = k.seg(14, 7);
+    for (int i : 0..h.n) { u32 q = key(k.seed, (u32)i); float x = (i + .5f) * .62f - L / 2, r = between(q, 1, .20f, .25f), H = r * 1.75f; vec2 p[14]; int n = 0; for (int c : 0..7) { float t = c / 7.f, rr = r * sqrtf(1 - t * t * .97f), d = k.has(.3f) ? .014f : 0; p[n++] = vec2(rr + d, H * t); p[n++] = vec2(rr - d * .4f, H * (t + .07f)); } p[n - 1] = vec2(.01f, H * 1.02f); k.lathe("thatch/new", p, n, x, 0, .48f, s); k.box("stone/gap", x, r + .008f, .07f, .03f, .035f, .485f); }
+    for (int e : 0..2) k.box("wood/dark", (e ? .5f : -.5f) * (L + .1f), -.24f, .07f, .07f, 1.35f, -.1f); vec3 a = vec3(-L / 2 - .2f, 1.02f, .42f), b = vec3(L / 2 + .2f, 1.02f, .42f), c = vec3(L / 2 + .2f, 1.28f, -.42f), d = vec3(-L / 2 - .2f, 1.28f, -.42f), t = vec3(0, .035f, 0); k.quad("wood/weathered", a + t, b + t, c + t, d + t); k.quad("wood/dark", b, a, d, c); k.quad("wood/dark", a, b, b + t, a + t); k.foot = .4f;
+}
+struct Pile { float length [[clamp(1, 6)]]; }; Pile pile_def = {2.6f};
+void build_pile(Kit *k, Pile *p) {      // firewood between two posts, boards on top; the block and the axe beside it
+    float L = p.length; woodstack(k, vec3(0, .02f, -.25f), vec3(1, 0, 0), vec3(0, 0, 1), L, 1.15f, k.seed); for (int e : 0..2) k.box("wood/dark", (e ? .5f : -.5f) * (L + .14f), 0, .09f, .09f, 1.75f, -.35f); vec3 a = vec3(-L / 2 - .2f, 1.28f, .42f), b = vec3(L / 2 + .2f, 1.28f, .42f), c = vec3(L / 2 + .2f, 1.44f, -.42f), d = vec3(-L / 2 - .2f, 1.44f, -.42f), t = vec3(0, .04f, 0); k.quad("wood/weathered", a + t, b + t, c + t, d + t); k.quad("wood/dark", b, a, d, c); k.quad("wood/dark", a, b, b + t, a + t);
+    vec2 bl[4] = {vec2(.24f, -.05f), vec2(.21f, .42f), vec2(.20f, .44f), vec2(.01f, .45f)}; float x = L / 2 + .75f; k.lathe("wood/cut", bl, 4, x, .5f, 0, k.seg(12, 6)); if (k.has(.3f)) { Ring h[2] = {Ring(vec3(x + .02f, .50f, .5f), .016f, 0), Ring(vec3(x + .50f, .95f, .62f), .014f, 0)}; k.tube("wood/pale", h, 2, 5); k.box("metal/cast_iron", x, .5f, .05f, .16f, .10f, .43f, .3f); for (int i : 0..9) { u32 q = key(k.seed, 70 + (u32)i); float r = .4f + .5f * rnd(q, 1), g = 6.28f * rnd(q, 2); vec3 c = vec3(x + r * cosf(g), .045f, .55f + r * sinf(g)), o = vec3(cosf(g * 3), .1f, sinf(g * 3)) * .17f; Ring s[2] = {Ring(c - o, .045f, 0), Ring(c + o, .04f, 0)}; k.tube(i & 1 ? "wood/cut" : "bark/dark", s, 2, 4, true); } } k.foot = .5f;
+}
+struct Tubs { int n [[clamp(1, 6)]]; }; Tubs tubs_def = {3};
+void build_tubs(Kit *k, Tubs *b) {      // what stands about by a door: a barrel, a tub of water, a bucket, baskets, a broom
+    hoops(k, "wood/weathered", 0, 0, 0, .33f, .90f, false); hoops(k, "wood/dark", .78f, .16f, 0, .36f, .42f, true); hoops(k, "wood/pale", .30f, .58f, 0, .15f, .28f, true); if (!k.has(.3f)) { k.foot = .5f; return; }
+    for (int i : 0..b.n) { float x = -.62f - .46f * (i % 2), z = .10f + .42f * (i / 2), r = .21f - .02f * i; vec2 p[10]; int n = 0; for (int j : 0..5) { float t = j / 4.f, rr = r * (.72f + .30f * t); p[n++] = vec2(rr + .008f, .26f * t); p[n++] = vec2(rr - .006f, .26f * t + .035f); } k.lathe("thatch/new", p, n, x, z, 0, 11); vec2 f[2] = {vec2(r * .98f, .22f), vec2(.01f, .27f)}; k.lathe(i == 0 ? "paint/apple" : i == 1 ? "leaf/heart" : "cloth/sack", f, 2, x, z, 0, 11); }
+    Ring h[2] = {Ring(vec3(.42f, .02f, -.22f), .014f, 0), Ring(vec3(.36f, 1.35f, -.36f), .012f, 0)}; k.tube("wood/pale", h, 2, 5); for (int i : 0..8) { float a = .785f * i; vec3 t = vec3(.42f, .30f, -.24f), e = vec3(.42f + .10f * cosf(a), .0f, -.22f + .10f * sinf(a)); Ring s[2] = {Ring(t, .018f, 0), Ring(e, .012f, 0)}; k.tube("thatch", s, 2, 3); } k.foot = .5f;
+}
+int main() {
+    recipe("farm/washing", "a washing line along x", wash_def, build_washing); recipe("farm/plot", "a kitchen garden with a woven fence, its gap toward +z", plot_def, build_plot); recipe("farm/hives", "straw hives on a bench, facing +z", hive_def, build_hives);
+    recipe("farm/pile", "firewood under a board roof, and the chopping block", pile_def, build_pile); recipe("farm/tubs", "what stands by a door: a barrel, tubs, baskets, a broom", tubs_def, build_tubs);
+}

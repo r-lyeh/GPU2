@@ -1,0 +1,15 @@
+// vegetation/camel: a camel thorn that died on the clay pan nine hundred years ago, when the river stopped coming. In that dry air nothing rots: black, without twigs, its limbs crooked, its bark gone.
+#import "core/kit"
+struct Camel { float height [[clamp(2, 10)]]; float r [[clamp(.08f, .6f)]]; float lean [[clamp(0, .6f)]]; }; Camel camel_def = {4.6f, .21f, .14f};
+void bough(Kit *k, vec3 p, vec3 d, float len, float r, int depth, u32 q) {
+    enum { N = 6 }; Ring a[N + 1]; vec3 dir = d; for (int i : 0..=N) { a[i] = Ring(p, r * (1 - .52f * i / N) * (depth ? 1 : 1 - .30f * i / N), 0); if (i == N) break; p = p + dir * (len / N); dir = (dir + vec3(.30f * bell(q, 10 + (u32)i), .16f * bell(q, 20 + (u32)i) + .05f, .30f * bell(q, 30 + (u32)i))).norm(); }
+    k.tube("bark/dark", a, N + 1, k.seg(depth > 1 ? 10 : 7, 3)); if (!depth) return;
+    int n = pick(q, 1, 2, 3); for (int i : 0..=n) { u32 s = key(q, 50 + (u32)i); bool end = i == 0; int at = end ? N : pick(s, 1, 2, N - 1); vec3 u = (a[at].p - a[at - 1].p).norm(), sd = u.side(), b = u.cross(sd); float an = 6.28f * rnd(s, 2), w = end ? .45f : .85f; vec3 v = (u * (1 - .35f * w) + (sd * cosf(an) + b * sinf(an)) * w + vec3(0, .12f, 0)).norm();
+        bough(k, a[at].p - u * (.3f * a[at].r), v, len * between(s, 3, .55f, .85f), a[at].r * (end ? .95f : .68f), depth - 1, s); }
+}
+void build_camel(Kit *k, Camel *c) {
+    float H = c.height, R = c.r; float a = 6.28f * rnd(k.seed, 2); vec3 lean = vec3(c.lean * cosf(a), 1, c.lean * sinf(a)).norm(); k.flare("bark/dark", R, lean, 5, .9f, key(k.seed, 5), k.has(.3f)); float y0 = flare_top(R) * .95f;
+    bough(k, lean * y0, lean, H * .36f, R, k.has(.3f) ? 3 : 2, key(k.seed, 9));
+    k.foot = R * 1.6f;
+}
+int main() { recipe("vegetation/camel", "a camel thorn that died long ago on a pan of clay", camel_def, build_camel); }

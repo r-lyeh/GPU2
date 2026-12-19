@@ -1,0 +1,4 @@
+# what made the texts here: name, version of its recipe, size, sum of a text. Written by gpu2 --bake; gpu2 looks at every start and bakes again what is missing or old
+world 86095f98540b744b 1977 56fde459940090b3
+lake 7292c1625df060d5 825 0bee335585158397
+north a8e038e6ffd0e531 1038 2c7512cfbe78b1b4

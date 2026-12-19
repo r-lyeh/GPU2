@@ -1,0 +1,9 @@
+// scene/beasts: the farm's animals side by side, to look at them:   c2 -Ilibrary library/scene/beasts.c2 assets/beasts.glb
+#import "core/kit"
+#import "core/glb"
+#import "life/beast"
+int main(int argc, char **argv) {
+    Scene s = {}; Kit g = {}; g.detail = 1; g.quad("soil", vec3(-6, 0, 5), vec3(6, 0, 5), vec3(6, 0, -5), vec3(-6, 0, -5)); s.kit(g, vec3(0, 0, 0)); float d = argc > 2 ? (float)atof(argv[2]) : .55f;
+    s.place("life/beast:horse#5", -1.7f, 0, yaw: 0, detail: d); s.place("life/beast:cow#3", .3f, 0, yaw: 0, detail: d); s.place("life/beast:cream#4", 2.2f, 0, yaw: -.7f, detail: d); s.place("life/beast#1", -.9f, 1.3f, yaw: 0, detail: d); s.place("life/beast:white#2", .9f, 1.3f, yaw: -.6f, detail: d);
+    return s.save(argc > 1 ? argv[1] : "assets/beasts.glb") ? 0 : 1;
+}
